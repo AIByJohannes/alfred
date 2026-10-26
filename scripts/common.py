@@ -5,6 +5,8 @@ import asyncio
 import json
 import os
 import shlex
+import signal
+import subprocess
 import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -19,6 +21,42 @@ from models import (
 )
 
 DEFAULT_RUNTIME_ROOT = ".alfred-runtime"
+
+_active_runs: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
+
+
+_answers: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+_questions: dict[str, dict[str, Any]] = {}
+
+
+def pending_question(session_id: str | None) -> dict[str, Any] | None:
+    return _questions.get(session_id or "")
+
+
+def answer_question(session_id: str, question_id: str, answer: str | None) -> bool:
+    control = _active_runs.get(session_id)
+    question = _questions.get(session_id)
+    if not control or not question or question.get("question_id") != question_id:
+        return False
+    if answer is not None and (not answer.strip() or len(answer.encode()) > 10000):
+        return False
+    message = {"type": "question.answer", "question_id": question_id, "answer": answer}
+    control[0].call_soon_threadsafe(_answers[session_id].put_nowait, message)
+    _questions.pop(session_id, None)
+    return True
+
+
+def is_run_active(session_id: str | None) -> bool:
+    return bool(session_id and session_id in _active_runs)
+
+
+def cancel_run(session_id: str | None) -> bool:
+    control = _active_runs.get(session_id or "")
+    if control is None:
+        return False
+    loop, cancelled = control
+    loop.call_soon_threadsafe(cancelled.set)
+    return True
 
 
 def get_repo_root() -> Path:
@@ -46,6 +84,12 @@ def timestamp() -> str:
 
 def ensure_session(session_id: str | None = None) -> tuple[str, Path]:
     session_id = session_id or f"{timestamp()}-{uuid4().hex[:8]}"
+    if (
+        not session_id
+        or len(session_id) > 128
+        or not all(char.isascii() and (char.isalnum() or char in "-_") for char in session_id)
+    ):
+        raise ValueError("Invalid session identity")
     session_dir = get_sessions_root() / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     (session_dir / "artifacts").mkdir(parents=True, exist_ok=True)
@@ -111,6 +155,8 @@ def resolve_alfred_binary() -> Path | None:
         ]
     )
 
+    if not os.getenv("ALFRED_CLI_BIN"):
+        candidates.sort(key=lambda path: path.stat().st_mtime if path.exists() else 0, reverse=True)
     for candidate in candidates:
         if candidate.exists() and os.access(candidate, os.X_OK):
             return candidate
@@ -125,6 +171,41 @@ def shutil_which(binary: str) -> str | None:
         if candidate.exists() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
+
+
+def cli_command(group: str, *arguments: str) -> Any:
+    """Consume the CLI's authoritative model transcript; never reconstruct it in Python."""
+    binary = resolve_alfred_binary()
+    if binary is None:
+        raise RuntimeError("Build the Alfred CLI to use shared conversation history.")
+    try:
+        completed = subprocess.run(
+            [str(binary), group, *arguments],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(
+            "The Alfred CLI did not respond. Rebuild it for shared history."
+        ) from error
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(
+            "The Alfred binary does not support shared history. Rebuild the CLI."
+        ) from error
+    if completed.returncode or isinstance(payload, dict) and payload.get("error"):
+        raise RuntimeError(payload.get("error", "Session operation failed"))
+    return payload
+
+
+def session_command(*arguments: str) -> Any:
+    return cli_command("session", *arguments)
+
+
+def workspace_command(*arguments: str) -> Any:
+    return cli_command("workspace", *arguments)
 
 
 def build_alfred_run_command(
@@ -189,13 +270,19 @@ async def _stop_process(process: asyncio.subprocess.Process) -> None:
     except TimeoutError:
         pass
     try:
-        process.terminate()
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGTERM)
+        else:
+            process.terminate()
     except ProcessLookupError:
         return
     try:
         await asyncio.wait_for(process.wait(), timeout=5)
     except TimeoutError:
-        process.kill()
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
         await process.wait()
 
 
@@ -230,6 +317,7 @@ async def relay_subprocess(
         cwd=cwd or str(get_repo_root()),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=os.name == "posix",
     )
 
     stdout_stream = process.stdout
@@ -316,130 +404,198 @@ async def relay_acp_subprocess(
     request_payload: dict[str, Any],
     cwd: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Run Alfred's ACP stdio transport and persist the same session artifacts as JSONL."""
-    request_path = session_dir / "request.json"
+    """Keep ACP stdin open for Stop and require a terminal event on every turn."""
+    session_id = session_dir.name
+    if session_id in _active_runs:
+        yield event("error", session_id=session_id, message="This conversation is still running.")
+        return
+    cancelled = asyncio.Event()
+    _answers[session_id] = asyncio.Queue()
+    _active_runs[session_id] = (asyncio.get_running_loop(), cancelled)
+    process = None
+    stderr_task = None
+    read_task = None
+    cancel_task = None
+    answer_task = None
     events_path = session_dir / "events.ndjson"
     result_path = session_dir / "result.json"
-    write_json(request_path, request_payload)
-
     prompt = str(request_payload.get("prompt", ""))
-    if prompt:
-        append_message(session_dir, "user", prompt)
-
-    process = await asyncio.create_subprocess_exec(
-        *command,
-        cwd=cwd or str(get_repo_root()),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdin_stream = process.stdin
-    stdout_stream = process.stdout
-    stderr_stream = process.stderr
-    assert stdin_stream is not None
-    assert stdout_stream is not None
-    assert stderr_stream is not None
-
-    session_id = session_dir.name
-    cwd_value = cwd or str(get_repo_root())
-    images = request_payload.get("images") or []
-    prompt_message: dict[str, Any] = {"type": "prompt.send", "prompt": prompt}
-    if images:
-        prompt_message["images"] = images
-
+    assistant_content = ""
+    terminal = False
+    failed = False
+    cancel_sent = False
     stderr_lines: list[str] = []
 
-    async def collect_stderr(stream: asyncio.StreamReader) -> None:
-        async for raw_line in stream:
-            line = raw_line.decode("utf-8").strip()
-            if line:
-                stderr_lines.append(line)
+    def persist(payload: dict[str, Any]) -> dict[str, Any]:
+        payload.setdefault("session_id", session_id)
+        append_jsonl(events_path, payload)
+        return payload
 
-    stderr_task = asyncio.create_task(collect_stderr(stderr_stream))
-    assistant_content = ""
-    assistant_saved = False
+    def finish(payload: dict[str, Any]) -> None:
+        payload.setdefault("session_id", session_id)
+        write_json(result_path, payload)
+        result = payload.get("result")
+        status = "cancelled" if result == "cancelled" else "error" if failed else "done"
+        if prompt:
+            append_message(
+                session_dir,
+                "assistant",
+                assistant_content or str(payload.get("message") or result or "Run failed"),
+                status=status,
+            )
 
     try:
-        for message in (
-            {"type": "session.start", "session_id": session_id, "cwd": cwd_value},
-            prompt_message,
-            {"type": "session.close"},
-        ):
-            stdin_stream.write((json.dumps(message) + "\n").encode("utf-8"))
-        await stdin_stream.drain()
-        stdin_stream.close()
+        write_json(session_dir / "request.json", request_payload)
+        if prompt:
+            append_message(session_dir, "user", prompt)
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=cwd or str(get_repo_root()),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=os.name == "posix",
+            limit=16 * 1024 * 1024,
+        )
+        assert process.stdin is not None and process.stdout is not None
+        assert process.stderr is not None
 
-        async for raw_line in stdout_stream:
-            line = raw_line.decode("utf-8").strip()
+        async def collect_stderr() -> None:
+            assert process is not None and process.stderr is not None
+            async for raw in process.stderr:
+                stderr_lines.append(raw.decode("utf-8", errors="replace").rstrip())
+                del stderr_lines[:-100]
+
+        async def send(payload: dict[str, Any]) -> None:
+            assert process is not None and process.stdin is not None
+            process.stdin.write((json.dumps(payload) + "\n").encode())
+            await process.stdin.drain()
+
+        stderr_task = asyncio.create_task(collect_stderr())
+        await send(
+            {
+                "type": "session.start",
+                "session_id": session_id,
+                "cwd": cwd or str(get_repo_root()),
+                "workspace_id": request_payload.get("workspace_id", "general"),
+            }
+        )
+        prompt_message = {"type": "prompt.send", "prompt": prompt}
+        if request_payload.get("images"):
+            prompt_message["images"] = request_payload["images"]
+        await send(prompt_message)
+        cancel_task = asyncio.create_task(cancelled.wait())
+        answer_task = asyncio.create_task(_answers[session_id].get())
+        while not terminal:
+            if read_task is None:
+                read_task = asyncio.create_task(process.stdout.readline())
+            waiting: set[asyncio.Task[Any]] = (
+                {read_task} if cancel_sent else {read_task, cancel_task}
+            )
+            if not cancel_sent:
+                waiting.add(answer_task)
+            ready, _ = await asyncio.wait(
+                waiting,
+                return_when=asyncio.FIRST_COMPLETED,
+                timeout=10 if cancel_sent else None,
+            )
+            if not ready:
+                # Older/broken binaries may not implement live cancellation.
+                # Terminate the owned process group before releasing the run lock.
+                await _stop_process(process)
+                payload = persist(event("done", result="cancelled"))
+                terminal = True
+                finish(payload)
+                yield payload
+                break
+            if cancel_task in ready and not cancel_sent:
+                await send({"type": "session.cancel"})
+                cancel_sent = True
+                yield persist(event("state", status="cancelling"))
+            if answer_task in ready and not cancel_sent:
+                await send(answer_task.result())
+                answer_task = asyncio.create_task(_answers[session_id].get())
+            if read_task not in ready:
+                continue
+            raw = read_task.result()
+            read_task = None
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
-
             payload = parse_cli_event(line)
-            payload.setdefault("session_id", session_id)
-            append_jsonl(events_path, payload)
-
-            if payload["type"] == "delta":
+            kind = payload["type"]
+            if kind == "question":
+                _questions[session_id] = payload
+            elif kind == "delta":
                 assistant_content += str(payload.get("content", ""))
-            elif payload["type"] == "artifact" and payload.get("path"):
-                artifact_path = session_dir / "artifacts" / "manifest.json"
-                existing = []
-                if artifact_path.exists():
-                    existing = json.loads(artifact_path.read_text(encoding="utf-8"))
+            elif kind == "artifact" and payload.get("path"):
+                manifest = session_dir / "artifacts" / "manifest.json"
+                existing = json.loads(manifest.read_text()) if manifest.exists() else []
                 existing.append(payload)
-                write_json(artifact_path, existing)
-            elif payload["type"] == "done":
-                write_json(result_path, payload)
-                if prompt:
-                    append_message(
-                        session_dir,
-                        "assistant",
-                        assistant_content or payload.get("result") or "Task completed",
-                        status="done",
-                    )
-                    assistant_saved = True
-            elif payload["type"] == "error" and prompt:
-                append_message(
-                    session_dir,
-                    "assistant",
-                    str(payload.get("message") or "Run failed"),
-                    status="error",
+                write_json(manifest, existing)
+            elif kind == "error":
+                failed = True
+                # An error is terminal even for older servers that omit done.
+                terminal = True
+                finish(payload)
+            elif kind == "done":
+                result = payload.get("result")
+                if result not in ("completed", "cancelled"):
+                    failed = True
+                    payload = event("error", message=f"Agent run ended: {result or 'unknown'}")
+                elif cancel_sent:
+                    payload["result"] = "cancelled"
+                terminal = True
+                finish(payload)
+            yield persist(payload)
+        if not terminal:
+            failed = True
+            payload = persist(
+                event(
+                    "error",
+                    message="ACP stream ended without a terminal result."
+                    + (" " + "\n".join(stderr_lines) if stderr_lines else ""),
                 )
-                assistant_saved = True
-
+            )
+            finish(payload)
+            terminal = True
             yield payload
+    except Exception as error:
+        failed = True
+        terminal = True
+        payload = persist(event("error", message=str(error)))
+        finish(payload)
+        yield payload
     finally:
-        await _stop_process(process)
-        await stderr_task
-
-    return_code = process.returncode or 0
-    stderr_text = "\n".join(stderr_lines).strip()
-
-    if return_code != 0:
-        payload = event(
-            "error",
-            session_id=session_id,
-            message=stderr_text or f"`alfred acp` exited with status {return_code}",
-            exit_code=return_code,
-        )
-        append_jsonl(events_path, payload)
-        yield payload
-        if prompt and not assistant_saved:
-            append_message(session_dir, "assistant", payload["message"], status="error")
-        return
-
-    if not result_path.exists():
-        payload = event("done", session_id=session_id, result="completed")
-        write_json(result_path, payload)
-        append_jsonl(events_path, payload)
-        yield payload
-
-    if prompt and not assistant_saved:
-        append_message(
-            session_dir,
-            "assistant",
-            assistant_content or "Task completed",
-            status="done",
-        )
+        # Closing a generator (navigation/disconnection) also cancels its agent.
+        try:
+            if process is not None:
+                if process.stdin is not None and process.returncode is None:
+                    try:
+                        process.stdin.write(
+                            b'{"type":"session.cancel"}\n'
+                            if not terminal
+                            else b'{"type":"session.close"}\n'
+                        )
+                        await process.stdin.drain()
+                        process.stdin.close()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                await _stop_process(process)
+            if not terminal:
+                payload = persist(event("done", result="cancelled"))
+                finish(payload)
+        finally:
+            for task in (read_task, cancel_task, answer_task, stderr_task):
+                if task is not None:
+                    if not task.done():
+                        task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            _active_runs.pop(session_id, None)
+            _answers.pop(session_id, None)
+            _questions.pop(session_id, None)
 
 
 def parse_cli_event(line: str) -> dict[str, Any]:

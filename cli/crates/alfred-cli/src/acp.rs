@@ -1,5 +1,7 @@
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio_util::sync::CancellationToken;
 
 use alfred_tools::config::Config;
 use anyhow::Result;
@@ -16,12 +18,19 @@ enum AcpClientMessage {
     SessionStart {
         session_id: String,
         cwd: Option<String>,
+        #[serde(default = "default_workspace")]
+        workspace_id: String,
     },
     #[serde(rename = "prompt.send")]
     PromptSend {
         prompt: String,
         #[serde(default)]
         images: Vec<AcpImage>,
+    },
+    #[serde(rename = "question.answer")]
+    QuestionAnswer {
+        question_id: String,
+        answer: Option<String>,
     },
     #[serde(rename = "session.cancel")]
     SessionCancel,
@@ -62,6 +71,17 @@ enum AcpServerEvent {
         path: Option<String>,
         url: Option<String>,
     },
+    Question {
+        question_id: String,
+        question: String,
+        choices: Vec<String>,
+    },
+    QuestionError {
+        message: String,
+    },
+    State {
+        status: String,
+    },
     Done {
         result: String,
     },
@@ -101,108 +121,162 @@ pub async fn run_acp(cwd: Option<PathBuf>) -> Result<()> {
         }
     };
 
-    let stdin = io::stdin();
-    let mut stdin_lock = stdin.lock();
+    serve(BufReader::new(tokio::io::stdin()), api_key).await
+}
+
+// Read control messages concurrently with the agent. Never start a second agent
+// until the previous worker has yielded, including a tool still cancelling.
+async fn serve(reader: impl tokio::io::AsyncBufRead + Unpin, api_key: String) -> Result<()> {
+    let mut lines = reader.lines();
     let mut session: Option<ActiveSession> = None;
-    let mut fatal_errors = 0;
-
+    let mut running: Option<(
+        CancellationToken,
+        tokio::task::JoinHandle<RunOutcome>,
+        std::sync::Arc<crate::clarification::Clarifications>,
+    )> = None;
     loop {
-        let mut line = String::new();
-        match stdin_lock.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!(
-                    "{{\"type\":\"error\",\"message\":\"stdin read error: {}\"}}",
-                    e
-                );
-                break;
-            }
-        }
-
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let msg: AcpClientMessage = match serde_json::from_str(trimmed) {
-            Ok(m) => m,
-            Err(e) => {
-                fatal_errors += 1;
-                eprintln!(
-                    "{{\"type\":\"error\",\"message\":\"Failed to parse ACP message: {}\"}}",
-                    e
-                );
-                if fatal_errors >= 3 {
-                    break;
-                }
-                continue;
-            }
-        };
-
-        match msg {
-            AcpClientMessage::SessionStart { session_id, cwd } => {
-                let resolved_cwd = cwd
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_dir())
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-
-                session = Some(ActiveSession {
-                    session_id,
-                    cwd: resolved_cwd,
-                    api_key: api_key.clone(),
-                });
-
-                if let Some(ref s) = session {
-                    AcpServerEvent::Meta {
-                        session_id: s.session_id.clone(),
-                        cwd: s.cwd.display().to_string(),
-                        backend: "alfred-cli".to_string(),
-                        transport: "acp".to_string(),
-                        version: ACP_VERSION.to_string(),
+        tokio::select! {
+            biased;
+            outcome = async { (&mut running.as_mut().unwrap().1).await }, if running.is_some() => {
+                let (token, _, _) = running.take().unwrap();
+                let result = match outcome {
+                    Ok(RunOutcome::Failed) => "failed",
+                    Ok(_) if token.is_cancelled() => "cancelled",
+                    Ok(RunOutcome::Completed) => "completed",
+                    Ok(RunOutcome::Cancelled) => "cancelled",
+                    Err(error) => {
+                        AcpServerEvent::Error {
+                            message: format!("Agent worker failed: {error}"), exit_code: None,
+                        }.emit();
+                        "failed"
                     }
-                    .emit();
-                }
+                };
+                AcpServerEvent::Done { result: result.into() }.emit();
             }
-
-            AcpClientMessage::PromptSend { prompt, images } => {
-                if let Some(ref mut s) = session {
-                    run_agent_loop(&mut *s, &prompt, &images).await;
-                } else {
-                    AcpServerEvent::Error {
-                        message: "No active session. Send session.start first.".to_string(),
-                        exit_code: None,
+            line = lines.next_line() => {
+                let Some(line) = line? else { break };
+                if line.trim().is_empty() { continue; }
+                let message = match serde_json::from_str::<AcpClientMessage>(&line) {
+                    Ok(message) => message,
+                    Err(error) => {
+                        AcpServerEvent::Error {
+                            message: format!("Invalid ACP message: {error}"), exit_code: None,
+                        }.emit();
+                        continue;
                     }
-                    .emit();
+                };
+                match message {
+                    AcpClientMessage::QuestionAnswer { question_id, answer } => {
+                        let result = running.as_ref().ok_or_else(|| "No active run".to_string())
+                            .and_then(|(_, _, questions)| questions.answer(&question_id, answer));
+                        if let Err(message) = result { AcpServerEvent::QuestionError { message }.emit(); }
+                    }
+                    AcpClientMessage::SessionCancel => {
+                        if let Some((token, _, _)) = &running {
+                            token.cancel();
+                            AcpServerEvent::State { status: "cancelling".into() }.emit();
+                        }
+                    }
+                    AcpClientMessage::SessionClose => break,
+                    _ if running.is_some() => {
+                        AcpServerEvent::State { status: "busy".into() }.emit();
+                    }
+                    AcpClientMessage::SessionStart { session_id, cwd, workspace_id } => {
+                        if !crate::memory::valid_id(&session_id) {
+                            AcpServerEvent::Error {
+                                message: "Invalid session identity".into(), exit_code: None,
+                            }.emit();
+                            continue;
+                        }
+                        let resolved_cwd = cwd.map(PathBuf::from)
+                            .unwrap_or(std::env::current_dir()?);
+                        if !resolved_cwd.is_dir() {
+                            AcpServerEvent::Error {
+                                message: "Working directory does not exist".into(), exit_code: None,
+                            }.emit();
+                            continue;
+                        }
+                        if let Err(error) = crate::history::bind(&crate::history::sessions_dir(), &session_id, &workspace_id) {
+                            AcpServerEvent::Error { message: error.to_string(), exit_code: None }.emit();
+                            continue;
+                        }
+                        AcpServerEvent::Meta {
+                            session_id: session_id.clone(), cwd: resolved_cwd.display().to_string(),
+                            backend: "alfred-cli".into(), transport: "acp".into(),
+                            version: ACP_VERSION.into(),
+                        }.emit();
+                        session = Some(ActiveSession { session_id, cwd: resolved_cwd, api_key: api_key.clone(), workspace_id });
+                    }
+                    AcpClientMessage::PromptSend { prompt, images } => {
+                        if let Some(session) = session.clone() {
+                            let token = CancellationToken::new();
+                            let worker_token = token.clone();
+                            let questions = crate::clarification::Clarifications::new(|question| {
+                                AcpServerEvent::Question { question_id: question.question_id,
+                                    question: question.question, choices: question.choices }.emit();
+                            });
+                            let worker_questions = questions.clone();
+                            let worker = tokio::spawn(async move {
+                                run_agent_loop(&session, &prompt, &images, worker_token, worker_questions).await
+                            });
+                            running = Some((token, worker, questions));
+                        } else {
+                            AcpServerEvent::Error {
+                                message: "No active session. Send session.start first.".into(), exit_code: None,
+                            }.emit();
+                        }
+                    }
                 }
-            }
-
-            AcpClientMessage::SessionCancel => {
-                AcpServerEvent::Error {
-                    message: "Cancellation not yet implemented".to_string(),
-                    exit_code: None,
-                }
-                .emit();
-            }
-
-            AcpClientMessage::SessionClose => {
-                session = None;
             }
         }
-
-        fatal_errors = 0;
     }
-
+    if let Some((token, worker, _)) = running {
+        token.cancel();
+        // Do not detach a tool task when its client disconnects.
+        let _ = worker.await;
+        AcpServerEvent::Done {
+            result: "cancelled".into(),
+        }
+        .emit();
+    }
     Ok(())
 }
+
+#[derive(Debug, PartialEq)]
+enum RunOutcome {
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Clone)]
 
 struct ActiveSession {
     session_id: String,
     cwd: PathBuf,
     api_key: String,
+    workspace_id: String,
 }
 
-async fn run_agent_loop(session: &mut ActiveSession, prompt: &str, images: &[AcpImage]) {
+async fn run_agent_loop(
+    session: &ActiveSession,
+    prompt: &str,
+    images: &[AcpImage],
+    token: CancellationToken,
+    questions: std::sync::Arc<crate::clarification::Clarifications>,
+) -> RunOutcome {
+    let _run_lock = match crate::history::lock(&crate::history::sessions_dir(), &session.session_id)
+    {
+        Ok(lock) => lock,
+        Err(error) => {
+            AcpServerEvent::Error {
+                message: error.to_string(),
+                exit_code: None,
+            }
+            .emit();
+            return RunOutcome::Failed;
+        }
+    };
     std::env::set_var("OPENROUTER_API_KEY", &session.api_key);
     let config = Config::load().await.unwrap_or_default();
 
@@ -219,12 +293,16 @@ async fn run_agent_loop(session: &mut ActiveSession, prompt: &str, images: &[Acp
                     exit_code: None,
                 }
                 .emit();
-                return;
+                return RunOutcome::Failed;
             }
         };
 
     let (db_path, sessions_dir) = memory_paths();
-    let memory = match crate::memory::AlfredMemory::open(&db_path, &sessions_dir) {
+    let memory = match crate::memory::AlfredMemory::open_scoped(
+        &db_path,
+        &sessions_dir,
+        &session.workspace_id,
+    ) {
         Ok(memory) => memory,
         Err(e) => {
             AcpServerEvent::Error {
@@ -232,7 +310,7 @@ async fn run_agent_loop(session: &mut ActiveSession, prompt: &str, images: &[Acp
                 exit_code: None,
             }
             .emit();
-            return;
+            return RunOutcome::Failed;
         }
     };
 
@@ -254,6 +332,14 @@ async fn run_agent_loop(session: &mut ActiveSession, prompt: &str, images: &[Acp
     };
 
     let mut tools = cersei::tools::coding();
+    tools.push(Box::new(crate::clarification::AskUser {
+        control: questions,
+        token: token.clone(),
+    }));
+    tools.push(Box::new(crate::history::KnowledgeSearch {
+        root: crate::history::sessions_dir(),
+        workspace: session.workspace_id.clone(),
+    }));
     tools.push(Box::new(
         cersei::tools::skill_tool::SkillTool::new()
             .with_project_root(&session.cwd)
@@ -270,7 +356,8 @@ async fn run_agent_loop(session: &mut ActiveSession, prompt: &str, images: &[Acp
         .system_prompt(system_prompt)
         .working_dir(&session.cwd)
         .session_id(&session.session_id)
-        .memory(memory);
+        .memory(memory)
+        .cancel_token(token.clone());
 
     if let Some(messages) = initial_messages {
         agent_builder = agent_builder.with_messages(messages);
@@ -284,46 +371,47 @@ async fn run_agent_loop(session: &mut ActiveSession, prompt: &str, images: &[Acp
                 exit_code: None,
             }
             .emit();
-            return;
+            return RunOutcome::Failed;
         }
     };
 
     let agent = std::sync::Arc::new(agent);
     let mut stream = agent.run_stream(prompt);
 
-    while let Some(event) = stream.next().await {
-        match event {
-            cersei::AgentEvent::TextDelta(content) => {
-                AcpServerEvent::Delta { content }.emit();
+    let mut cancel_sent = false;
+    loop {
+        tokio::select! {
+            _ = token.cancelled(), if !cancel_sent => {
+                stream.cancel();
+                cancel_sent = true;
             }
-            cersei::AgentEvent::ToolStart { name, input, .. } => {
-                AcpServerEvent::ToolRequest {
-                    name,
-                    arguments: input,
+            event = stream.next() => match event {
+                Some(cersei::AgentEvent::TextDelta(content)) => AcpServerEvent::Delta { content }.emit(),
+                Some(cersei::AgentEvent::ToolStart { name, input, .. }) => {
+                    AcpServerEvent::ToolRequest { name, arguments: input }.emit();
                 }
-                .emit();
-            }
-            cersei::AgentEvent::ToolEnd {
-                name,
-                result,
-                is_error,
-                ..
-            } => {
-                AcpServerEvent::ToolResult {
-                    name,
-                    output: result,
-                    is_error,
+                Some(cersei::AgentEvent::ToolEnd { name, result, is_error, .. }) => {
+                    AcpServerEvent::ToolResult { name, output: result, is_error }.emit();
                 }
-                .emit();
+                Some(cersei::AgentEvent::Error(message)) => {
+                    if token.is_cancelled() { return RunOutcome::Cancelled; }
+                    AcpServerEvent::Error { message, exit_code: None }.emit();
+                    return RunOutcome::Failed;
+                }
+                Some(cersei::AgentEvent::Complete(_)) => {
+                    return if token.is_cancelled() { RunOutcome::Cancelled } else { RunOutcome::Completed };
+                }
+                None => {
+                    if token.is_cancelled() { return RunOutcome::Cancelled; }
+                    AcpServerEvent::Error {
+                        message: "Agent stream ended without completion".into(), exit_code: None,
+                    }.emit();
+                    return RunOutcome::Failed;
+                }
+                Some(_) => {}
             }
-            _ => {}
         }
     }
-
-    AcpServerEvent::Done {
-        result: "completed".to_string(),
-    }
-    .emit();
 }
 
 fn openrouter_model() -> String {
@@ -344,8 +432,12 @@ fn memory_paths() -> (PathBuf, PathBuf) {
     let alfred_config_dir = PathBuf::from(home).join(".config").join("alfred");
     (
         alfred_config_dir.join("graph.db"),
-        alfred_config_dir.join("sessions"),
+        crate::history::sessions_dir(),
     )
+}
+
+fn default_workspace() -> String {
+    "general".into()
 }
 
 #[cfg(test)]

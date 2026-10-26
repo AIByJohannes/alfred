@@ -284,9 +284,22 @@ fn draw_composer(frame: &mut Frame, area: Rect, input: &str, title: &str) {
     }
 
     let text_width = inner.width.saturating_sub(INPUT_PREFIX.width() as u16);
-    let tail = visible_tail(input, text_width as usize);
-    let visible = &input[tail..];
-    let content = format!("{INPUT_PREFIX}{visible}");
+    let lines: Vec<&str> = input.lines().collect();
+    let last = if input.ends_with('\n') {
+        ""
+    } else {
+        lines.last().copied().unwrap_or("")
+    };
+    let tail = visible_tail(last, text_width as usize);
+    let visible = &last[tail..];
+    let content = if input.contains('\n') {
+        format!(
+            "{INPUT_PREFIX}{visible}  [line {}]",
+            input.matches('\n').count() + 1
+        )
+    } else {
+        format!("{INPUT_PREFIX}{visible}")
+    };
 
     let mut block = Block::default().style(Style::default().bg(ONEDARK_BG));
     if bordered {

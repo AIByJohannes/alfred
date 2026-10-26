@@ -10,7 +10,16 @@ from uuid import uuid4
 import gradio as gr
 
 from models import FsAgentBackend
-from scripts.common import get_runtime_root, get_sessions_root
+from scripts.common import (
+    answer_question,
+    cancel_run,
+    get_runtime_root,
+    get_sessions_root,
+    is_run_active,
+    pending_question,
+    session_command,
+    workspace_command,
+)
 from scripts.fs_agent import stream_filesystem_agent
 
 
@@ -58,13 +67,33 @@ def _workspace_path() -> Path:
 
 
 def _read_workspaces() -> dict[str, dict[str, Any]]:
+    legacy: dict[str, dict[str, Any]] = {DEFAULT_WORKSPACE_ID: {"name": "General", "sessions": []}}
     try:
         payload = json.loads(_workspace_path().read_text(encoding="utf-8"))
         if isinstance(payload, dict) and payload:
-            return payload
+            legacy = payload
     except (OSError, json.JSONDecodeError):
         pass
-    return {DEFAULT_WORKSPACE_ID: {"name": "General", "sessions": []}}
+    try:
+        if _workspace_path().exists():
+            workspace_command("import", str(_workspace_path()))
+        catalog = workspace_command("list")
+        for wid, data in legacy.items():
+            if wid not in catalog:
+                continue  # Already imported or deliberately deleted from the shared catalog.
+            catalog[wid]["sessions"] = list(data.get("sessions", []))
+        for item in session_command("list", "--all"):
+            workspace = item.get("workspace_id", DEFAULT_WORKSPACE_ID)
+            if workspace in catalog:
+                # The backend owns identity once a model transcript exists.
+                for entry in catalog.values():
+                    entry["sessions"] = [
+                        sid for sid in entry.get("sessions", []) if sid != item["id"]
+                    ]
+                catalog[workspace].setdefault("sessions", []).append(item["id"])
+        return cast(dict[str, dict[str, Any]], catalog)
+    except (RuntimeError, OSError, ValueError):
+        return legacy
 
 
 def _write_workspaces(workspaces: dict[str, dict[str, Any]]) -> None:
@@ -81,6 +110,15 @@ def _create_workspace(name: str) -> object:
     if not cleaned:
         return gr.update(choices=_workspace_choices(), value=DEFAULT_WORKSPACE_ID)
     workspace_id = f"workspace-{uuid4().hex[:8]}"
+    try:
+        workspace_command("create", workspace_id, cleaned[:80])
+    except (RuntimeError, OSError, ValueError) as error:
+        if not any(
+            text in str(error)
+            for text in ("Build the Alfred CLI", "does not support shared history")
+        ):
+            raise gr.Error(f"Workspace creation failed: {error}") from error
+        # Offline creation remains usable; the one-time import migrates it after a build.
     workspaces[workspace_id] = {"name": cleaned[:80], "sessions": []}
     _write_workspaces(workspaces)
     return gr.update(choices=_workspace_choices(), value=workspace_id)
@@ -117,6 +155,18 @@ def get_sessions(workspace_id: str | None = None) -> list[dict]:
             )
         except Exception:
             pass
+    try:
+        all_sessions = session_command("list", "--all")
+        hidden_ids = {item["id"] for item in all_sessions if item.get("deleted")}
+        sessions = [item for item in sessions if item["id"] not in hidden_ids]
+        backend_sessions = [item for item in all_sessions if not item.get("deleted")]
+        titles = {item["id"]: item["prompt"] for item in backend_sessions}
+        for item in sessions:
+            item["prompt"] = titles.get(item["id"], item["prompt"])
+        known_ids = {item["id"] for item in sessions}
+        sessions.extend(item for item in backend_sessions if item["id"] not in known_ids)
+    except (RuntimeError, OSError, ValueError):
+        pass  # Legacy UI-only histories remain available before the CLI is built.
     if workspace_id is None:
         return sessions
     workspaces = _read_workspaces()
@@ -131,7 +181,7 @@ def _render_status(st: str, dt: str) -> str:
     if st == "idle":
         # Idle is the quiet default: no banner noise.
         return ""
-    if st == "running":
+    if st in {"running", "waiting", "cancelling"}:
         icon = '<i class="fas fa-spinner fa-spin"></i> '
         cls = "status-running"
     elif st == "done":
@@ -175,7 +225,7 @@ def _render_pending(name: str | None) -> str:
     safe = html.escape(str(name))
     return (
         '<span style="color:var(--success);font-size:0.85rem;padding:0.25rem 0.5rem;'
-        'background:rgba(152,195,121,0.1);border-radius:4px;'
+        "background:rgba(152,195,121,0.1);border-radius:4px;"
         'border:1px solid rgba(152,195,121,0.3)">'
         f"📷 {safe}</span>"
     )
@@ -199,21 +249,41 @@ def _build_history_choices(
 def _load_session_into_state(
     sid: str,
     workspace_id: str = DEFAULT_WORKSPACE_ID,
-) -> tuple[
-    list[dict],
-    list[dict],
-    str,
-    str,
-    str,
-    str | None,
-    str | None,
-    str | None,
-    object,
-    list[dict],
-]:
+) -> tuple[Any, ...]:
+    if not sid:
+        return (gr.skip(),) * 10
+    if not all(char.isascii() and (char.isalnum() or char in "-_") for char in sid):
+        raise gr.Error("Invalid session identity")
     session_dir = get_sessions_root() / sid
-    if not session_dir.exists():
-        return [], [], sid, "idle", "Session loaded.", None, None, None, gr.update(), []
+    backend_messages = None
+    try:
+        backend_messages = session_command("show", sid, "--workspace", workspace_id)["messages"]
+    except RuntimeError as error:
+        if "another workspace" in str(error) or "deleted" in str(error):
+            raise gr.Error(str(error)) from error
+    except (OSError, ValueError):
+        pass
+    if not session_dir.exists() or not (session_dir / "messages.ndjson").exists():
+        if backend_messages is not None:
+            loaded: list[dict] = [
+                rendered
+                for message in backend_messages
+                if message.get("role") != "system"
+                and (rendered := _backend_message(message)) is not None
+            ]
+            return (
+                loaded,
+                [],
+                sid,
+                "idle",
+                "Session loaded.",
+                None,
+                None,
+                None,
+                gr.update(value=sid),
+                loaded,
+            )
+        raise gr.Error("Conversation could not be loaded; previous selection is preserved.")
 
     req_file = session_dir / "request.json"
     events_file = session_dir / "events.ndjson"
@@ -316,13 +386,9 @@ def _load_session_into_state(
                 if not had_delta and index < len(assistants):
                     assistant_message = history_message(assistants[index])
                     if assistant_message:
-                        assistant_message["status"] = (
-                            "error" if segment_failed else "done"
-                        )
+                        assistant_message["status"] = "error" if segment_failed else "done"
                         new_msgs.append(assistant_message)
-                _mark_last_assistant(
-                    new_msgs, "error" if segment_failed else "done", segment_start
-                )
+                _mark_last_assistant(new_msgs, "error" if segment_failed else "done", segment_start)
         else:
             for msg in messages_list:
                 message = history_message(msg)
@@ -367,9 +433,7 @@ def _load_session_into_state(
                     "status": "error" if run_failed else "done",
                 }
             )
-        new_msgs = _insert_tool_activity(
-            new_msgs, _tool_messages_from_events(events)
-        )
+        new_msgs = _insert_tool_activity(new_msgs, _tool_messages_from_events(events))
 
     choices, _ = _build_history_choices(sid, workspace_id)
     return (
@@ -384,6 +448,56 @@ def _load_session_into_state(
         gr.update(choices=choices, value=sid),
         new_msgs,
     )
+
+
+def _inspect_trace(sid: str | None) -> tuple[str, str | None]:
+    if not sid:
+        return "", None
+    if not all(char.isascii() and (char.isalnum() or char in "-_") for char in sid):
+        raise gr.Error("Invalid conversation identity")
+    events_path = get_sessions_root() / sid / "events.ndjson"
+    payload: dict[str, Any] = {"id": sid}
+    if events_path.exists():
+        # Preserve the original serialized lines as well as their decoded values.
+        payload["raw_events_ndjson"] = events_path.read_text(encoding="utf-8")
+    try:
+        payload["backend"] = session_command("show", sid)
+    except (RuntimeError, OSError, ValueError) as error:
+        payload["backend_error"] = str(error)
+    raw = json.dumps(payload, indent=2, ensure_ascii=False)
+    export_dir = get_sessions_root() / sid / "artifacts"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    export_path = export_dir / "full-trace.json"
+    export_path.write_text(raw, encoding="utf-8")
+    return raw, str(export_path)
+
+
+def _backend_message(message: dict) -> dict | None:
+    role = message.get("role", "assistant")
+    content = message.get("content", "")
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if block.get("type") in {"tool_use", "tool_result", "thinking", "redacted_thinking"}:
+                parts.append(_fence(json.dumps(block, ensure_ascii=False), "json"))
+            elif block.get("type") == "text":
+                parts.append(str(block.get("text", "")))
+            elif block.get("type") == "image":
+                source = block.get("source", {})
+                if source.get("type") == "base64":
+                    parts.append(
+                        f"![image](data:{source.get('media_type')};base64,{source.get('data')})"
+                    )
+        content = "\n".join(parts)
+    if role == "tool" or message.get("tool_calls"):
+        return {
+            "role": "assistant",
+            "content": _fence(json.dumps(message, ensure_ascii=False), "json"),
+            "kind": "tool",
+        }
+    if not content:
+        return None
+    return {"role": "user" if role == "user" else "assistant", "content": str(content)}
 
 
 def _parse_prompt_payload(payload: Any) -> tuple[str, list]:
@@ -490,9 +604,7 @@ def _tool_messages_from_events(events: list[dict]) -> list[dict]:
     return messages
 
 
-def _insert_tool_activity(
-    messages: list[dict], tool_messages: list[dict]
-) -> list[dict]:
+def _insert_tool_activity(messages: list[dict], tool_messages: list[dict]) -> list[dict]:
     if not tool_messages:
         return messages
     for index in range(len(messages) - 1, -1, -1):
@@ -501,9 +613,7 @@ def _insert_tool_activity(
     return messages + tool_messages
 
 
-def _mark_last_assistant(
-    messages: list[dict], status: str, start: int = 0
-) -> None:
+def _mark_last_assistant(messages: list[dict], status: str, start: int = 0) -> None:
     for message in reversed(messages[start:]):
         if message.get("role") == "assistant" and message.get("kind") != "tool":
             message["status"] = status
@@ -511,16 +621,10 @@ def _mark_last_assistant(
 
 
 def _append_assistant_delta(messages: list[dict], text: str) -> list[dict]:
-    if (
-        messages
-        and messages[-1].get("role") == "assistant"
-        and messages[-1].get("kind") != "tool"
-    ):
+    if messages and messages[-1].get("role") == "assistant" and messages[-1].get("kind") != "tool":
         messages[-1]["content"] = str(messages[-1].get("content", "")) + text
         return messages
-    return messages + [
-        {"role": "assistant", "content": text, "status": "running"}
-    ]
+    return messages + [{"role": "assistant", "content": text, "status": "running"}]
 
 
 def _current_text(payload: Any) -> str:
@@ -540,6 +644,7 @@ async def _transcribe_and_fill(audio_path: str, current_prompt: Any) -> tuple[st
 
     try:
         from transcription.service import get_transcription_service
+
         service = get_transcription_service()
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(
@@ -565,6 +670,8 @@ async def _handle_send_stream(
     current_res: str | None,
     workspace_id: str,
 ):
+    if is_run_active(current_sid):
+        raise gr.Error("This conversation is still running. Answer its question or press Stop.")
     prompt_str, attached_files = _parse_prompt_payload(prompt_text)
     images = [image for entry in attached_files if (image := _file_to_image(entry))]
     if not images and img_b64:
@@ -645,6 +752,7 @@ async def _handle_send_stream(
         session_id=current_sid,
         backend=cast(FsAgentBackend, backend_val),
         images=images or None,
+        workspace_id=workspace_id,
     )
 
     new_arts = list(current_artifacts)
@@ -666,6 +774,21 @@ async def _handle_send_stream(
                     new_arts,
                     "running",
                     "Alfred is processing your query...",
+                    new_sid,
+                    res_b,
+                    None,
+                    None,
+                    gr.update(),
+                    gr.update(choices=choices, value=val),
+                )
+            elif et in {"question", "question_error"}:
+                choices, val = _build_history_choices(new_sid, workspace_id)
+                yield (
+                    new_msgs,
+                    new_msgs,
+                    new_arts,
+                    "waiting",
+                    event.get("message") or "Alfred needs your answer.",
                     new_sid,
                     res_b,
                     None,
@@ -745,14 +868,20 @@ async def _handle_send_stream(
                     gr.update(choices=choices, value=val),
                 )
             elif et == "done":
+                outcome = str(event.get("result", ""))
+                final_status = (
+                    "done"
+                    if outcome == "completed"
+                    else ("cancelled" if outcome == "cancelled" else "error")
+                )
                 msg = event.get("result") or event.get("message") or "Run complete."
-                _mark_last_assistant(new_msgs, "done")
+                _mark_last_assistant(new_msgs, final_status)
                 choices, val = _build_history_choices(new_sid, workspace_id)
                 yield (
                     new_msgs,
                     new_msgs,
                     new_arts,
-                    "done",
+                    final_status,
                     msg,
                     new_sid,
                     res_b,
@@ -780,14 +909,14 @@ async def _handle_send_stream(
                     gr.update(choices=choices, value=val),
                 )
                 return
-        _mark_last_assistant(new_msgs, "done")
+        _mark_last_assistant(new_msgs, "error")
         choices, val = _build_history_choices(new_sid, workspace_id)
         yield (
             new_msgs,
             new_msgs,
             new_arts,
-            "done",
-            "Run complete.",
+            "error",
+            "Agent stream ended without a terminal result.",
             new_sid,
             res_b,
             None,
@@ -833,12 +962,22 @@ def _clear_state(msg: str, workspace_id: str = DEFAULT_WORKSPACE_ID):
 
 
 def _fork_session(
-    current_msgs: list[dict], current_artifacts: list[dict], workspace_id: str
+    current_msgs: list[dict],
+    current_artifacts: list[dict],
+    workspace_id: str,
+    source_sid: str | None = None,
 ):
-    choices, _ = _build_history_choices(None, workspace_id)
+    fork_sid = None
+    if source_sid:
+        try:
+            fork_sid = session_command("fork", source_sid, "--workspace", workspace_id)["id"]
+        except (RuntimeError, OSError, ValueError) as error:
+            raise gr.Error(f"Fork failed; source conversation preserved: {error}") from error
+        _add_session_to_workspace(workspace_id, fork_sid)
+    choices, _ = _build_history_choices(fork_sid, workspace_id)
     return (
         current_msgs,
-        None,
+        fork_sid,
         current_artifacts,
         "idle",
         "Fork ready.",
@@ -846,9 +985,38 @@ def _fork_session(
         None,
         None,
         gr.update(value={"text": "", "files": []}),
-        gr.update(choices=choices, value=None),
+        gr.update(choices=choices, value=fork_sid),
         current_msgs,
     )
+
+
+def _rename_chat(sid: str, title: str, workspace_id: str):
+    try:
+        session_command("rename", sid, title, "--workspace", workspace_id)
+    except (RuntimeError, OSError, ValueError) as error:
+        raise gr.Error(str(error)) from error
+    choices, value = _build_history_choices(sid, workspace_id)
+    return gr.update(choices=choices, value=value)
+
+
+def _rename_workspace(workspace_id: str, name: str):
+    try:
+        workspace_command("rename", workspace_id, name)
+    except (RuntimeError, OSError, ValueError) as error:
+        raise gr.Error(str(error)) from error
+    return gr.update(choices=_workspace_choices(), value=workspace_id)
+
+
+def _delete_workspace(workspace_id: str):
+    try:
+        workspace_command("delete", workspace_id)
+    except (RuntimeError, OSError, ValueError) as error:
+        raise gr.Error(str(error)) from error
+    # Drop the disposable UI membership only after the backend commits.
+    local = _read_workspaces()
+    local.pop(workspace_id, None)
+    _write_workspaces(local)
+    return gr.update(choices=_workspace_choices(), value=DEFAULT_WORKSPACE_ID)
 
 
 with gr.Blocks(
@@ -877,6 +1045,13 @@ with gr.Blocks(
             label="Workspace",
             elem_classes=["agent-settings-card"],
         )
+        with gr.Accordion("Manage workspace", open=False):
+            workspace_title = gr.Textbox(label="Workspace name")
+            rename_workspace_btn = gr.Button("Rename workspace")
+            delete_workspace_btn = gr.Button("Delete empty workspace")
+        with gr.Accordion("Rename conversation", open=False):
+            conversation_title = gr.Textbox(label="Conversation title")
+            rename_chat_btn = gr.Button("Rename conversation")
         gr.Markdown("### History", elem_classes=["sidebar-section-title"])
         history_radio = gr.Radio(
             label="Session history",
@@ -944,6 +1119,13 @@ with gr.Blocks(
                 autoscroll=True,
             )
 
+            with gr.Accordion("Full tool trace", open=False):
+                inspect_trace_btn = gr.Button("Refresh full trace")
+                trace_code = gr.Code(
+                    language="json", label="Exact recorded payloads", interactive=False
+                )
+                trace_download = gr.DownloadButton("Download full trace")
+
             status_html = gr.HTML(
                 value="",
                 elem_classes=["status-slot"],
@@ -970,9 +1152,17 @@ with gr.Blocks(
                     pending_html = gr.HTML(elem_classes=["pending-upload"])
 
             with gr.Row(elem_classes=["toolbar-row"]):
-                fork_btn = gr.Button(
-                    "Fork", scale=0, elem_classes=["btn-secondary-custom"]
-                )
+                stop_btn = gr.Button("Stop", scale=0)
+                fork_btn = gr.Button("Fork", scale=0, elem_classes=["btn-secondary-custom"])
+
+            clarification_id = gr.State(None)
+            with gr.Group(visible=False) as clarification_panel:
+                clarification_text = gr.Markdown()
+                clarification_choice = gr.Radio(label="Choose an answer", choices=[])
+                clarification_custom = gr.Textbox(label="Or write your own answer")
+                with gr.Row():
+                    clarification_submit = gr.Button("Submit answer")
+                    clarification_cancel = gr.Button("Cancel question")
 
             prompt = gr.MultimodalTextbox(
                 placeholder="Message Alfred...",
@@ -985,6 +1175,82 @@ with gr.Blocks(
                 elem_id="input-container",
                 submit_btn=True,
             )
+
+    inspect_trace_btn.click(
+        _inspect_trace,
+        inputs=[session_id],
+        outputs=[trace_code, trace_download],
+        api_visibility="private",
+    )
+
+    rename_chat_btn.click(
+        _rename_chat,
+        inputs=[session_id, conversation_title, workspace_selector],
+        outputs=[history_radio],
+        api_visibility="private",
+    )
+    rename_workspace_btn.click(
+        _rename_workspace,
+        inputs=[workspace_selector, workspace_title],
+        outputs=[workspace_selector],
+        api_visibility="private",
+    )
+    delete_workspace_btn.click(
+        _delete_workspace,
+        inputs=[workspace_selector],
+        outputs=[workspace_selector],
+        api_visibility="private",
+    )
+
+    def _show_question(sid, run_status):
+        question = pending_question(sid) if run_status == "waiting" else None
+        if not question:
+            return gr.update(visible=False), "", gr.update(choices=[], value=None), "", None
+        return (
+            gr.update(visible=True),
+            question["question"],
+            gr.update(choices=question.get("choices", []), value=None),
+            "",
+            question["question_id"],
+        )
+
+    def _answer_question(sid, qid, selected, custom):
+        answer = custom if custom and custom.strip() else selected
+        if answer is None or not answer_question(sid, qid, answer):
+            raise gr.Error("Supply an answer to the current question before submitting.")
+        return gr.update(visible=False)
+
+    def _cancel_question(sid, qid):
+        if not answer_question(sid, qid, None):
+            raise gr.Error("This question is no longer pending.")
+        return gr.update(visible=False)
+
+    status.change(
+        _show_question,
+        inputs=[session_id, status],
+        outputs=[
+            clarification_panel,
+            clarification_text,
+            clarification_choice,
+            clarification_custom,
+            clarification_id,
+        ],
+        api_visibility="private",
+    )
+    clarification_submit.click(
+        _answer_question,
+        inputs=[session_id, clarification_id, clarification_choice, clarification_custom],
+        outputs=[clarification_panel],
+        queue=False,
+        api_visibility="private",
+    )
+    clarification_cancel.click(
+        _cancel_question,
+        inputs=[session_id, clarification_id],
+        outputs=[clarification_panel],
+        queue=False,
+        api_visibility="private",
+    )
 
     # Derived renders
     artifacts.change(
@@ -1019,9 +1285,21 @@ with gr.Blocks(
         api_visibility="private",
     )
     workspace_selector.change(
-        _change_workspace,
+        lambda workspace_id: _clear_state("Workspace ready.", workspace_id),
         inputs=[workspace_selector],
-        outputs=[history_radio],
+        outputs=[
+            messages,
+            session_id,
+            artifacts,
+            status,
+            status_detail,
+            resolved_backend,
+            pending_image,
+            pending_image_name,
+            prompt,
+            history_radio,
+            chatbot,
+        ],
         api_visibility="private",
     )
 
@@ -1064,7 +1342,7 @@ with gr.Blocks(
     )
     fork_btn.click(
         _fork_session,
-        inputs=[messages, artifacts, workspace_selector],
+        inputs=[messages, artifacts, workspace_selector, session_id],
         outputs=[
             messages,
             session_id,
@@ -1116,6 +1394,26 @@ with gr.Blocks(
         api_visibility="private",
     )
 
+    def _stop_run(sid):
+        if cancel_run(sid):
+            return "cancelling", "Stopping Alfred…"
+        return gr.skip(), gr.skip()
+
+    stop_btn.click(
+        _stop_run,
+        inputs=[session_id],
+        outputs=[status, status_detail],
+        queue=False,
+        api_visibility="private",
+    )
+    prompt.stop(
+        _stop_run,
+        inputs=[session_id],
+        outputs=[status, status_detail],
+        queue=False,
+        api_visibility="private",
+    )
+
     # Send (MultimodalTextbox has its own submit/stop button)
     prompt.submit(
         _handle_send_stream,
@@ -1142,6 +1440,25 @@ with gr.Blocks(
             pending_image_name,
             prompt,
             history_radio,
+        ],
+        api_visibility="private",
+    )
+
+    def _navigation_state(value):
+        enabled = value not in {"running", "waiting", "cancelling"}
+        return tuple(gr.update(interactive=enabled) for _ in range(7))
+
+    status.change(
+        _navigation_state,
+        inputs=[status],
+        outputs=[
+            workspace_selector,
+            history_radio,
+            new_session_btn,
+            clear_btn,
+            fork_btn,
+            create_workspace_btn,
+            prompt,
         ],
         api_visibility="private",
     )

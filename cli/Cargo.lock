@@ -39,6 +39,7 @@ dependencies = [
  "alfred-tools",
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "cersei",
  "cersei-memory",
  "crossterm",
@@ -54,6 +55,7 @@ dependencies = [
  "tracing-subscriber",
  "tui-markdown",
  "unicode-width 0.2.2",
+ "uuid",
 ]
 
 [[package]]

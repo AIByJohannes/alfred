@@ -122,3 +122,10 @@ args = ["mcp", "serve"]
 | `ALFRED_RUNTIME_ROOT`  | `.alfred-runtime`                    | Root for all session/event storage           |
 | `OPENROUTER_API_KEY`   | *(required)*                         | LLM provider key                             |
 | `OPENROUTER_MODEL`     | `google/gemini-3.5-flash`            | OpenRouter model used by the Rust CLI        |
+
+## Desktop parity contracts
+
+See [Android parity plan](android-parity-plan.md) for the reviewed baseline, capability matrix,
+implementation sequence, shared session/workspace commands, clarification protocol, and
+verification limits. The parent parity goal remains open for the listed integration, routing,
+visual, and end-to-end acceptance work.

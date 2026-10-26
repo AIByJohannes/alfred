@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -144,9 +145,7 @@ def test_select_fs_agent_backend_explicit_alfred_reports_missing_cli(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_relay_acp_subprocess_streams_and_persists_protocol_events(
-    tmp_path, monkeypatch
-):
+async def test_relay_acp_subprocess_streams_and_persists_protocol_events(tmp_path, monkeypatch):
     monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
     session_id, session_dir = ensure_session("acp-test")
     fake_server = tmp_path / "fake_acp_server.py"
@@ -362,3 +361,137 @@ time.sleep(30)
     pid = int(pid_file.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_turn", [False, True])
+async def test_acp_eof_is_failure_even_after_an_earlier_success(tmp_path, monkeypatch, second_turn):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    _, session_dir = ensure_session("broken-stream")
+    if second_turn:
+        (session_dir / "result.json").write_text('{"type":"done","result":"completed"}')
+    server = tmp_path / "broken.py"
+    server.write_text(
+        'import json; print(json.dumps({"type":"delta","content":"partial"}), flush=True)'
+    )
+    events = [
+        item
+        async for item in relay_acp_subprocess(
+            [sys.executable, str(server)],
+            session_dir=session_dir,
+            request_payload={"prompt": "hello"},
+            cwd=str(tmp_path),
+        )
+    ]
+    assert events[-1]["type"] == "error"
+    assert not any(item["type"] == "done" for item in events)
+    assert json.loads((session_dir / "result.json").read_text())["type"] == "error"
+    messages = [
+        json.loads(line) for line in get_messages_path(session_dir).read_text().splitlines()
+    ]
+    assert messages[-1]["content"] == "partial"
+    assert messages[-1]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_acp_stop_keeps_stdin_open_and_prevents_overlapping_turns(tmp_path, monkeypatch):
+    from scripts.common import cancel_run
+
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    _, session_dir = ensure_session("live-stop")
+    server = tmp_path / "live.py"
+    server.write_text(
+        """
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message['type'] == 'prompt.send':
+        print(json.dumps({'type':'delta', 'content':'partial'}), flush=True)
+    elif message['type'] == 'session.cancel':
+        print(json.dumps({'type':'done', 'result':'cancelled'}), flush=True)
+    elif message['type'] == 'session.close':
+        break
+"""
+    )
+    stream = relay_acp_subprocess(
+        [sys.executable, str(server)],
+        session_dir=session_dir,
+        request_payload={"prompt": "wait"},
+        cwd=str(tmp_path),
+    )
+    assert (await anext(stream))["content"] == "partial"
+    duplicate = [
+        item
+        async for item in relay_acp_subprocess(
+            [sys.executable, str(server)],
+            session_dir=session_dir,
+            request_payload={"prompt": "overlap"},
+            cwd=str(tmp_path),
+        )
+    ]
+    assert duplicate[0]["type"] == "error"
+    assert cancel_run("live-stop")
+    events = await asyncio.wait_for(_collect_events(stream), timeout=3)
+    assert events[-1]["result"] == "cancelled"
+    assert not cancel_run("live-stop")
+    messages = [
+        json.loads(line) for line in get_messages_path(session_dir).read_text().splitlines()
+    ]
+    assert len(messages) == 2
+    assert messages[-1] == {"role": "assistant", "content": "partial", "status": "cancelled"}
+
+
+async def _collect_events(stream):
+    return [item async for item in stream]
+
+
+@pytest.mark.parametrize("session_id", ["../escape", "/absolute", "a/b", "..", "x" * 129])
+def test_session_identity_cannot_escape_storage(tmp_path, monkeypatch, session_id):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    with pytest.raises(ValueError, match="identity"):
+        ensure_session(session_id)
+
+
+@pytest.mark.asyncio
+async def test_clarification_answers_resume_the_same_acp_process(tmp_path, monkeypatch):
+    from scripts.common import answer_question, pending_question
+
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    _, session_dir = ensure_session("question-run")
+    server = tmp_path / "question.py"
+    server.write_text(
+        """
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message['type'] == 'prompt.send':
+        print(json.dumps({'type':'question','question_id':'q1',
+                          'question':'Which?','choices':['A','B']}), flush=True)
+    elif message['type'] == 'question.answer':
+        print(json.dumps({'type':'tool_result','name':'ask_user',
+                          'output':json.dumps(message),'is_error':False}), flush=True)
+        print(json.dumps({'type':'done','result':'completed'}), flush=True)
+    elif message['type'] == 'session.close':
+        break
+"""
+    )
+    stream = relay_acp_subprocess(
+        [sys.executable, str(server)],
+        session_dir=session_dir,
+        request_payload={"prompt": "choose"},
+        cwd=str(tmp_path),
+    )
+    assert (await anext(stream))["type"] == "question"
+    assert pending_question("question-run")["question_id"] == "q1"
+    assert not answer_question("question-run", "wrong-id", "B")
+    assert not answer_question("question-run", "q1", "  ")
+    assert answer_question("question-run", "q1", "Exact custom answer\nλ")
+    result = await asyncio.wait_for(_collect_events(stream), 3)
+    sent = json.loads(result[0]["output"])
+    assert sent == {
+        "type": "question.answer",
+        "question_id": "q1",
+        "answer": "Exact custom answer\nλ",
+    }
+    assert result[-1]["result"] == "completed"
+    assert pending_question("question-run") is None

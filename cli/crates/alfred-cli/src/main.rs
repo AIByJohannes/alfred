@@ -7,7 +7,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use alfred_core::{Message, Role};
 use alfred_tools::config::Config;
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use base64::Engine as _;
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
@@ -23,6 +26,8 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 mod acp;
+mod clarification;
+mod history;
 mod markdown;
 mod mcp_bridge;
 mod memory;
@@ -36,6 +41,10 @@ const MAX_TOOL_DISPLAY_CHARS: usize = 1_200;
 #[derive(Debug)]
 enum AppEvent {
     Input(Event),
+    Question {
+        run_id: u64,
+        question: clarification::Question,
+    },
     Tick,
     AgentChunk {
         run_id: u64,
@@ -84,11 +93,15 @@ struct App {
     active_run: Option<ActiveRun>,
     next_run_id: u64,
     session_id: String,
+    workspace_id: String,
     skills: Vec<cersei::tools::skills::SkillMeta>,
     project_root: PathBuf,
     history: Vec<String>,
     history_pos: Option<usize>,
     draft: String,
+    images: Vec<acp::AcpImage>,
+    questions: Option<std::sync::Arc<clarification::Clarifications>>,
+    pending_question: Option<clarification::Question>,
 }
 
 impl App {
@@ -126,11 +139,15 @@ impl App {
             active_run: None,
             next_run_id: 1,
             session_id: new_session_id(),
+            workspace_id: "general".into(),
             skills,
             project_root,
             history: Vec::new(),
             history_pos: None,
             draft: String::new(),
+            images: Vec::new(),
+            questions: None,
+            pending_question: None,
         }
     }
 
@@ -189,6 +206,8 @@ impl App {
         if self.event_is_current(run_id) {
             let cancelled = self.active_run.as_ref().is_some_and(|run| run.cancelling);
             self.active_run = None;
+            self.questions = None;
+            self.pending_question = None;
             self.streaming_idx = None;
             if cancelled {
                 self.push_notice("Run cancelled.");
@@ -214,6 +233,13 @@ impl App {
         self.streaming_idx = None;
         self.follow = true;
         let args = serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
+        #[cfg(not(test))]
+        let _ = history::record_event(
+            &self.session_id,
+            serde_json::json!({
+                "type": "tool_request", "name": name, "arguments": input,
+            }),
+        );
         self.messages.push(Message::new(
             Role::Tool,
             format!(
@@ -226,6 +252,13 @@ impl App {
     fn push_tool_end(&mut self, name: &str, result: &str, is_error: bool) {
         self.streaming_idx = None;
         self.follow = true;
+        #[cfg(not(test))]
+        let _ = history::record_event(
+            &self.session_id,
+            serde_json::json!({
+                "type": "tool_result", "name": name, "output": result, "is_error": is_error,
+            }),
+        );
         let marker = if is_error { "❌" } else { "✅" };
         self.messages.push(Message::new(
             Role::Tool,
@@ -259,6 +292,7 @@ impl App {
     }
 
     fn clear_conversation(&mut self) {
+        self.images.clear();
         self.messages
             .retain(|message| matches!(message.role, Role::System));
         self.streaming_idx = None;
@@ -336,6 +370,20 @@ fn discover_skills(root: &Path) -> Vec<cersei::tools::skills::SkillMeta> {
 }
 
 const BUILTIN_COMMANDS: &[(&str, &str)] = &[
+    ("attach", "Attach an image: /attach <local-path>"),
+    ("detach", "Remove pending image attachments"),
+    ("workspaces", "List shared workspaces"),
+    ("workspace", "Switch workspace: /workspace <id>"),
+    ("workspace-new", "Create: /workspace-new <name>"),
+    ("workspace-rename", "Rename the selected workspace"),
+    ("workspace-delete", "Delete an empty workspace"),
+    ("chats", "Browse saved conversations"),
+    ("resume", "Resume a saved conversation by ID"),
+    ("fork", "Fork the current model context"),
+    ("rename", "Rename this conversation"),
+    ("delete", "Hide this conversation (recoverable)"),
+    ("restore", "Restore a deleted conversation by ID"),
+    ("trace", "Inspect exact model/tool payloads"),
     ("skills", "List available skills"),
     ("help", "Show commands and keyboard shortcuts"),
     ("new", "Start a fresh conversation"),
@@ -382,7 +430,6 @@ fn slash_suggestions(input: &str, skills: &[cersei::tools::skills::SkillMeta]) -
         }
     }
 
-    suggestions.truncate(6);
     suggestions
 }
 
@@ -450,12 +497,20 @@ fn help_text() -> String {
         "Commands".to_string(),
         "  /skills              list available skills".to_string(),
         "  /<skill> [args]      run a skill by name (Tab completes)".to_string(),
+        "  /chats               browse saved conversations".to_string(),
+        "  /resume <id>         reopen a saved conversation".to_string(),
+        "  /fork                inherit exact model context in a new chat".to_string(),
+        "  /rename <title>      rename the current conversation".to_string(),
+        "  /delete              hide the current chat; /restore <id> recovers it".to_string(),
+        "  /trace [id]          inspect full model/tool payloads".to_string(),
         "  /new                 start a fresh conversation".to_string(),
         "  /help                show this help".to_string(),
         "  /quit                exit Alfred".to_string(),
         String::new(),
         "Keys".to_string(),
         "  Enter                send".to_string(),
+        "  Alt+Enter            insert a newline (Shift+Enter on supported terminals)".to_string(),
+        "  Paste                preserves multiline text without submitting".to_string(),
         "  Tab                  complete a slash command".to_string(),
         "  Up / Down            recall previous prompts".to_string(),
         "  PgUp / PgDn          scroll the transcript".to_string(),
@@ -491,24 +546,44 @@ fn send_prompt(app: &mut App, visible: String, prompt: String, tx: &mpsc::Sender
         .map(|message| message.content.clone())
         .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
 
+    if let Err(error) = history::bind(&history::sessions_dir(), &app.session_id, &app.workspace_id)
+    {
+        app.push_notice(format!("Could not open conversation: {error}"));
+        return;
+    }
     app.input.clear();
+    let images = std::mem::take(&mut app.images);
+    let visible = if images.is_empty() {
+        visible
+    } else {
+        format!("{visible}\n[{} image attachment(s)]", images.len())
+    };
     app.push_user(visible);
 
     let (run_id, token) = app.start_run();
-    spawn_agent(
+    let sender = tx.clone();
+    let questions = clarification::Clarifications::new(move |question| {
+        let _ = sender.try_send(AppEvent::Question { run_id, question });
+    });
+    app.questions = Some(questions.clone());
+    spawn_agent(AgentRun {
         system_prompt,
-        app.session_id.clone(),
+        session_id: app.session_id.clone(),
+        workspace_id: app.workspace_id.clone(),
+        images,
+        questions,
         prompt,
-        tx.clone(),
-        key,
+        tx: tx.clone(),
+        api_key: key,
         run_id,
-        token,
-    );
+        cancel_token: token,
+    });
 }
 
 /// Handle Enter in chat mode. Returns `Some(quit)` when the input was consumed,
 /// or `None` when the input should be handled as a normal prompt.
 fn handle_chat_submit(app: &mut App, content: &str, tx: &mpsc::Sender<AppEvent>) -> Option<bool> {
+    app.skills = discover_skills(&app.project_root);
     if !content.starts_with('/') {
         send_prompt(app, content.to_string(), content.to_string(), tx);
         return Some(false);
@@ -521,6 +596,23 @@ fn handle_chat_submit(app: &mut App, content: &str, tx: &mpsc::Sender<AppEvent>)
     let args = args.trim();
 
     match name.to_lowercase().as_str() {
+        "attach" => {
+            match load_image(Path::new(args.trim_matches('"'))) {
+                Ok(image) => {
+                    app.images.push(image);
+                    app.push_notice(format!("Image attached ({} pending).", app.images.len()));
+                }
+                Err(error) => app.push_notice(format!("Attachment failed: {error}")),
+            }
+            app.input.clear();
+            Some(false)
+        }
+        "detach" => {
+            app.images.clear();
+            app.input.clear();
+            app.push_notice("Attachments cleared.");
+            Some(false)
+        }
         "" => {
             app.push_notice(format!("{}\n\n{}", list_skills(&app.skills), help_text()));
             app.input.clear();
@@ -570,13 +662,215 @@ fn handle_chat_submit(app: &mut App, content: &str, tx: &mpsc::Sender<AppEvent>)
     }
 }
 
+fn load_image(path: &Path) -> Result<acp::AcpImage> {
+    let media_type = match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => anyhow::bail!("Use PNG, JPEG, WebP, or GIF"),
+    };
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 20 * 1024 * 1024 {
+        anyhow::bail!("Image must be a non-empty file of at most 20 MiB");
+    }
+    let data = std::fs::read(path)?;
+    let valid = match media_type {
+        "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => data.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
+        "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"),
+        _ => false,
+    };
+    if !valid {
+        anyhow::bail!("Image content does not match its file extension");
+    }
+    Ok(acp::AcpImage {
+        media_type: media_type.into(),
+        data: base64::engine::general_purpose::STANDARD.encode(data),
+    })
+}
+
+async fn handle_history_submit(app: &mut App, content: &str) -> bool {
+    let (name, args) = content
+        .split_once(char::is_whitespace)
+        .unwrap_or((content, ""));
+    let name = name.trim_start_matches('/');
+    if content.starts_with('/')
+        && matches!(
+            name,
+            "workspaces" | "workspace" | "workspace-new" | "workspace-rename" | "workspace-delete"
+        )
+    {
+        let root = history::sessions_dir();
+        let result = match name {
+            "workspace-new" => history::workspace_command(
+                &root,
+                &[
+                    "create".into(),
+                    uuid::Uuid::new_v4().to_string(),
+                    args.trim().into(),
+                ],
+            ),
+            "workspace-rename" => history::workspace_command(
+                &root,
+                &[
+                    "rename".into(),
+                    app.workspace_id.clone(),
+                    args.trim().into(),
+                ],
+            ),
+            "workspace-delete" => {
+                history::workspace_command(&root, &["delete".into(), app.workspace_id.clone()])
+            }
+            _ => history::workspace_command(&root, &["list".into()]),
+        };
+        match result {
+            Ok(catalog) => {
+                if name == "workspace" {
+                    if catalog.get(args.trim()).is_none() {
+                        app.push_notice("Workspace not found; selection preserved.");
+                    } else {
+                        app.clear_conversation();
+                        app.workspace_id = args.trim().into();
+                        app.push_notice(format!("Workspace: {}", catalog[args.trim()]["name"]));
+                    }
+                } else {
+                    if name == "workspace-delete" {
+                        app.clear_conversation();
+                        app.workspace_id = "general".into();
+                    }
+                    app.push_notice(format!(
+                        "Workspaces\n{}",
+                        serde_json::to_string_pretty(&catalog).unwrap()
+                    ));
+                }
+            }
+            Err(error) => app.push_notice(format!("Workspace operation failed: {error}")),
+        }
+        app.input.clear();
+        return true;
+    }
+    if !content.starts_with('/')
+        || !matches!(
+            name,
+            "chats" | "resume" | "fork" | "rename" | "delete" | "restore" | "trace"
+        )
+    {
+        return false;
+    }
+    let arguments = match name {
+        "chats" => vec!["list".into()],
+        "resume" | "trace" => vec!["show".into(), args.trim().to_string()],
+        "restore" => vec!["restore".into(), args.trim().to_string()],
+        "rename" => vec![
+            "rename".into(),
+            app.session_id.clone(),
+            args.trim().to_string(),
+        ],
+        _ => vec![name.into(), app.session_id.clone()],
+    };
+    let mut arguments = arguments;
+    if name == "trace" && args.trim().is_empty() {
+        arguments[1] = app.session_id.clone();
+    }
+    arguments.extend(["--workspace".into(), app.workspace_id.clone()]);
+    let result = history::command(&history::sessions_dir(), &arguments).await;
+    match result {
+        Ok(value) => {
+            if name == "resume" || name == "fork" {
+                let id = value["id"].as_str().unwrap_or("").to_string();
+                let loaded =
+                    history::command(&history::sessions_dir(), &["show".into(), id.clone()]).await;
+                match loaded.and_then(|data| {
+                    Ok(serde_json::from_value::<Vec<cersei::types::Message>>(
+                        data["messages"].clone(),
+                    )?)
+                }) {
+                    Ok(messages) => {
+                        let display: Vec<Message> = messages
+                            .iter()
+                            .map(|message| {
+                                let role = match message.role {
+                                    cersei::types::Role::User => Role::User,
+                                    cersei::types::Role::System => Role::System,
+                                    _ => Role::Assistant,
+                                };
+                                Message::new(role, message.get_all_text())
+                            })
+                            .collect();
+                        app.clear_conversation();
+                        app.messages.extend(
+                            display
+                                .into_iter()
+                                .filter(|m| !matches!(m.role, Role::System)),
+                        );
+                        app.session_id = id;
+                        app.history = app
+                            .messages
+                            .iter()
+                            .filter(|m| matches!(m.role, Role::User))
+                            .map(|m| m.content.clone())
+                            .collect();
+                    }
+                    Err(error) => app.push_notice(format!("Could not load chat: {error}")),
+                }
+            } else if name == "chats" {
+                let lines: Vec<String> = value
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| {
+                        format!(
+                            "{}  {}",
+                            item["id"].as_str().unwrap_or(""),
+                            item["prompt"].as_str().unwrap_or("")
+                        )
+                    })
+                    .collect();
+                app.push_notice(format!(
+                    "Saved conversations\n{}\nUse /resume <id>.",
+                    lines.join("\n")
+                ));
+            } else if name == "trace" {
+                let path = history::sessions_dir().join(format!("{}.trace.json", arguments[1]));
+                let payload = serde_json::to_string_pretty(&value).unwrap();
+                match std::fs::write(&path, &payload) {
+                    Ok(()) => app.push_notice(format!(
+                        "Full trace: {}\n\n```json\n{payload}\n```",
+                        path.display()
+                    )),
+                    Err(error) => app.push_notice(format!("Could not export trace: {error}")),
+                }
+            } else if name == "delete" {
+                app.clear_conversation();
+                app.push_notice(format!(
+                    "Conversation hidden. Restore with /restore {}",
+                    value["id"]
+                ));
+            } else {
+                app.push_notice(format!("{name}: {value}"));
+            }
+        }
+        Err(error) => app.push_notice(format!("{name} failed: {error}")),
+    }
+    app.input.clear();
+    true
+}
+
 struct TerminalGuard;
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
-        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = execute!(stdout, DisableBracketedPaste, LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
     }
 }
@@ -584,7 +878,7 @@ impl Drop for TerminalGuard {
 fn init_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
     let backend = CrosstermBackend::new(stdout);
     let terminal = Terminal::new(backend)?;
     Ok(terminal)
@@ -595,7 +889,7 @@ fn install_panic_hook() {
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
-        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = execute!(stdout, DisableBracketedPaste, LeaveAlternateScreen);
         default_hook(info);
     }));
 }
@@ -633,7 +927,7 @@ fn memory_paths() -> (PathBuf, PathBuf) {
     let alfred_config_dir = PathBuf::from(home).join(".config").join("alfred");
     (
         alfred_config_dir.join("graph.db"),
-        alfred_config_dir.join("sessions"),
+        crate::history::sessions_dir(),
     )
 }
 
@@ -729,6 +1023,7 @@ async fn run_json_mode(
     let agent = std::sync::Arc::new(agent);
     let mut stream = agent.run_stream(prompt);
 
+    let mut completed = false;
     while let Some(event) = stream.next().await {
         match event {
             cersei::AgentEvent::TextDelta(content) => {
@@ -753,11 +1048,27 @@ async fn run_json_mode(
                     ],
                 );
             }
+            cersei::AgentEvent::Error(message) => {
+                print_json_event("error", &[("message", &message)]);
+                print_json_event("done", &[("result", "failed")]);
+                return Ok(());
+            }
+            cersei::AgentEvent::Complete(_) => {
+                completed = true;
+            }
             _ => {}
         }
     }
 
-    print_json_event("done", &[("result", "completed")]);
+    if completed {
+        print_json_event("done", &[("result", "completed")]);
+    } else {
+        print_json_event(
+            "error",
+            &[("message", "Agent stream ended without completion")],
+        );
+        print_json_event("done", &[("result", "failed")]);
+    }
 
     Ok(())
 }
@@ -787,6 +1098,27 @@ fn parse_acp_args() -> Option<Option<PathBuf>> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let arguments: Vec<String> = env::args().collect();
+    if arguments
+        .get(1)
+        .is_some_and(|arg| arg == "session" || arg == "workspace")
+    {
+        let result = if arguments[1] == "workspace" {
+            history::workspace_command(&history::sessions_dir(), &arguments[2..])
+        } else {
+            history::command(&history::sessions_dir(), &arguments[2..]).await
+        };
+        match result {
+            Ok(value) => {
+                println!("{value}");
+                return Ok(());
+            }
+            Err(error) => {
+                println!("{}", serde_json::json!({"error": error.to_string()}));
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(cwd) = parse_acp_args() {
         return acp::run_acp(cwd).await;
     }
@@ -955,7 +1287,42 @@ async fn main() -> Result<()> {
                         app.input = completed;
                     }
                 }
+                KeyCode::Enter
+                    if key
+                        .modifiers
+                        .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+                {
+                    app.input.push('\n');
+                }
                 KeyCode::Enter => {
+                    if let Some(question) = &app.pending_question {
+                        let typed = app.input.clone();
+                        let answer = if typed.trim() == "/cancel-question" {
+                            None
+                        } else {
+                            let selected = typed
+                                .trim()
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|index| index.checked_sub(1))
+                                .and_then(|index| question.choices.get(index))
+                                .cloned();
+                            Some(selected.unwrap_or(typed))
+                        };
+                        let result = app
+                            .questions
+                            .as_ref()
+                            .unwrap()
+                            .answer(&question.question_id, answer);
+                        match result {
+                            Ok(()) => {
+                                app.pending_question = None;
+                                app.input.clear();
+                            }
+                            Err(error) => app.push_notice(error),
+                        }
+                        continue;
+                    }
                     let content = app.input.trim().to_string();
                     if content.is_empty() || app.is_running() {
                         continue;
@@ -976,6 +1343,9 @@ async fn main() -> Result<()> {
                             app.input.clear();
                         }
                         AppMode::Chat => {
+                            if handle_history_submit(&mut app, &content).await {
+                                continue;
+                            }
                             if let Some(quit) = handle_chat_submit(&mut app, &content, &tx) {
                                 if quit {
                                     break;
@@ -1038,7 +1408,23 @@ async fn main() -> Result<()> {
                 }
                 _ => {}
             },
+            AppEvent::Input(Event::Paste(text)) => {
+                app.input
+                    .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            }
             AppEvent::Input(Event::Resize(_, _)) => {}
+            AppEvent::Question { run_id, question } => {
+                if app.event_is_current(run_id) {
+                    let choices: Vec<String> = question
+                        .choices
+                        .iter()
+                        .enumerate()
+                        .map(|(i, text)| format!("{}. {text}", i + 1))
+                        .collect();
+                    app.push_notice(format!("{}\n{}\nEnter a choice number or custom answer. /cancel-question supplies no answer; Ctrl+C stops the run.", question.question, choices.join("\n")));
+                    app.pending_question = Some(question);
+                }
+            }
             AppEvent::AgentChunk { run_id, content } => {
                 if app.event_is_current(run_id) {
                     app.append_assistant_chunk(content);
@@ -1110,16 +1496,45 @@ fn spawn_tick(tx: mpsc::Sender<AppEvent>) {
     });
 }
 
-fn spawn_agent(
+struct AgentRun {
     system_prompt: String,
     session_id: String,
+    workspace_id: String,
+    images: Vec<acp::AcpImage>,
+    questions: std::sync::Arc<clarification::Clarifications>,
     prompt: String,
     tx: mpsc::Sender<AppEvent>,
     api_key: String,
     run_id: u64,
     cancel_token: CancellationToken,
-) {
+}
+
+fn spawn_agent(run: AgentRun) {
+    let AgentRun {
+        system_prompt,
+        session_id,
+        workspace_id,
+        images,
+        questions,
+        prompt,
+        tx,
+        api_key,
+        run_id,
+        cancel_token,
+    } = run;
     tokio::spawn(async move {
+        let _run_lock = match history::lock(&history::sessions_dir(), &session_id) {
+            Ok(lock) => lock,
+            Err(error) => {
+                let _ = tx
+                    .send(AppEvent::AgentError {
+                        run_id,
+                        message: error.to_string(),
+                    })
+                    .await;
+                return;
+            }
+        };
         env::set_var("OPENROUTER_API_KEY", &api_key);
         let config = Config::load().await.unwrap_or_default();
 
@@ -1138,7 +1553,8 @@ fn spawn_agent(
             };
 
         let (db_path, sessions_dir) = memory_paths();
-        let memory = match memory::AlfredMemory::open(&db_path, &sessions_dir) {
+        let memory = match memory::AlfredMemory::open_scoped(&db_path, &sessions_dir, &workspace_id)
+        {
             Ok(memory) => memory,
             Err(e) => {
                 let _ = tx
@@ -1153,6 +1569,14 @@ fn spawn_agent(
 
         let working_dir = std::env::current_dir().unwrap_or_default();
         let mut tools = cersei::tools::coding();
+        tools.push(Box::new(clarification::AskUser {
+            control: questions,
+            token: cancel_token.clone(),
+        }));
+        tools.push(Box::new(history::KnowledgeSearch {
+            root: history::sessions_dir(),
+            workspace: workspace_id.clone(),
+        }));
         tools.push(Box::new(
             cersei::tools::skill_tool::SkillTool::new()
                 .with_project_root(&working_dir)
@@ -1162,7 +1586,33 @@ fn spawn_agent(
             tools.push(mcp_tool);
         }
 
-        let agent = match cersei::Agent::builder()
+        let initial_messages = if images.is_empty() {
+            None
+        } else {
+            use cersei::memory::Memory as _;
+            match memory.load(&session_id).await {
+                Ok(mut history) => {
+                    let blocks = images
+                        .into_iter()
+                        .map(|image| {
+                            cersei::types::ContentBlock::image_base64(image.media_type, image.data)
+                        })
+                        .collect();
+                    history.push(cersei::types::Message::user_blocks(blocks));
+                    Some(history)
+                }
+                Err(error) => {
+                    let _ = tx
+                        .send(AppEvent::AgentError {
+                            run_id,
+                            message: error.to_string(),
+                        })
+                        .await;
+                    return;
+                }
+            }
+        };
+        let mut builder = cersei::Agent::builder()
             .provider_boxed(provider)
             .model(resolved_model)
             .tools(tools)
@@ -1170,9 +1620,11 @@ fn spawn_agent(
             .session_id(session_id)
             .memory(memory)
             .working_dir(working_dir)
-            .cancel_token(cancel_token.clone())
-            .build()
-        {
+            .cancel_token(cancel_token.clone());
+        if let Some(messages) = initial_messages {
+            builder = builder.with_messages(messages);
+        }
+        let agent = match builder.build() {
             Ok(agent) => agent,
             Err(e) => {
                 let _ = tx
@@ -1242,8 +1694,17 @@ fn spawn_agent(
                             }
                             return;
                         }
-                        Some(cersei::AgentEvent::Complete(_)) | None => {
+                        Some(cersei::AgentEvent::Complete(_)) => {
                             let _ = tx.send(AppEvent::AgentDone { run_id }).await;
+                            return;
+                        }
+                        None => {
+                            let event = if cancel_token.is_cancelled() {
+                                AppEvent::AgentDone { run_id }
+                            } else {
+                                AppEvent::AgentError { run_id, message: "Agent stream ended without completion".into() }
+                            };
+                            let _ = tx.send(event).await;
                             return;
                         }
                         Some(_) => {}
@@ -1285,12 +1746,38 @@ mod tests {
             active_run: None,
             next_run_id: 1,
             session_id: "test-session".to_string(),
+            workspace_id: "general".into(),
             skills,
             project_root: PathBuf::from("."),
             history: Vec::new(),
             history_pos: None,
             draft: String::new(),
+            images: Vec::new(),
+            questions: None,
+            pending_question: None,
         }
+    }
+
+    #[test]
+    fn image_attachments_validate_files_and_preserve_bytes() {
+        let root = std::env::temp_dir().join(format!("alfred-image-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("example.png");
+        let bytes = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF9sAAAAASUVORK5CYII=").unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let image = load_image(&path).unwrap();
+        assert_eq!(image.media_type, "image/png");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(image.data)
+                .unwrap(),
+            bytes
+        );
+        std::fs::write(&path, b"not an image").unwrap();
+        assert!(load_image(&path).is_err());
+        assert!(load_image(&root.join("missing.png")).is_err());
+        assert!(load_image(&root.join("script.txt")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1301,8 +1788,8 @@ mod tests {
         assert!(suggestions.iter().any(|item| item.starts_with("/debug")));
 
         let filtered = slash_suggestions("/de", &skills);
-        assert_eq!(filtered.len(), 1);
-        assert!(filtered[0].starts_with("/debug"));
+        assert!(filtered.iter().any(|item| item.starts_with("/debug")));
+        assert!(filtered.iter().any(|item| item.starts_with("/delete")));
     }
 
     #[test]

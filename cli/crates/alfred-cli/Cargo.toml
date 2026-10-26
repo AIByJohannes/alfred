@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.22"
 cersei.workspace = true
 cersei-memory.workspace = true
 grafeo = { version = "0.5", features = ["lpg"] }
@@ -13,6 +14,7 @@ anyhow.workspace = true
 crossterm.workspace = true
 ratatui.workspace = true
 ratatui-core = "0.1"
+uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

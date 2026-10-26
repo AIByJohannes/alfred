@@ -25,6 +25,7 @@ async def stream_filesystem_agent(
     session_id: str | None = None,
     backend: FsAgentBackend = FS_AGENT_BACKEND_AUTO,
     images: list[dict[str, str]] | None = None,
+    workspace_id: str = "general",
 ) -> AsyncGenerator[dict[str, object], None]:
     selected_backend, binary = select_fs_agent_backend(backend)
     session_id, session_dir = ensure_session(session_id)
@@ -45,6 +46,7 @@ async def stream_filesystem_agent(
         "session_id": session_id,
         "backend": selected_backend,
         "transport": "acp",
+        "workspace_id": workspace_id,
         "command": shlex.join(command),
     }
     if images:
