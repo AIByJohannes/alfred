@@ -8,7 +8,7 @@ import shlex
 import signal
 import subprocess
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -403,7 +403,7 @@ async def relay_acp_subprocess(
     session_dir: Path,
     request_payload: dict[str, Any],
     cwd: str | None = None,
-) -> AsyncIterator[dict[str, Any]]:
+) -> AsyncGenerator[dict[str, Any], None]:
     """Keep ACP stdin open for Stop and require a terminal event on every turn."""
     session_id = session_dir.name
     if session_id in _active_runs:

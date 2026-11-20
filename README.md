@@ -47,13 +47,34 @@ just install
 just run
 ```
 
+## Python development checks
+
+Run the checks from the repository root with Python 3.12, the minimum
+supported version. uv creates a project environment from `uv.lock`.
+
+```bash
+uv sync --locked --python 3.12
+just check
+just format  # Apply Ruff formatting
+```
+
+The individual commands are `uv run --locked ruff check .`,
+`uv run --locked ruff format --check .`, `uv run --locked ty check`, and
+`uv run --locked pytest -q`.
+
+ty checks the Python source and tests against Python 3.12. It permits unresolved
+imports of `faster_whisper` and `torch` because the development environment
+can omit transcription dependencies. The native cross-interface pytest case
+requires the Rust binary at `cli/target/debug/alfred` and skips when it is absent.
+
 ## App
 
 The Gradio workbench imports Python wrappers directly (no API proxy needed):
 
 ```bash
 just run
-# or manually: uv run --active python app/app.py
+# Core workbench without the CUDA environment:
+# uv run --locked python app/app.py
 ```
 
 It runs on `http://localhost:8501` by default.
@@ -103,13 +124,16 @@ conda activate alfred-cuda
 Then sync the project with the transcription extra:
 
 ```bash
-uv sync --active --extra transcribe
+UV_PROJECT_ENVIRONMENT="$CONDA_PREFIX" uv sync --locked --inexact --extra transcribe
 ```
+
+The inexact sync keeps additional Conda packages, including PyTorch, in the
+environment.
 
 Verify GPU access:
 
 ```bash
-uv run --active python -c "import torch; print('CUDA:', torch.cuda.is_available(), 'Version:', torch.version.cuda)"
+UV_PROJECT_ENVIRONMENT="$CONDA_PREFIX" uv run --locked --extra transcribe python -c "import torch; print('CUDA:', torch.cuda.is_available(), 'Version:', torch.version.cuda)"
 ```
 
 ### Usage

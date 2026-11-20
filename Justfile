@@ -14,7 +14,7 @@ install-conda:
 
 # Install Python dependencies (including transcribe extras)
 install-python:
-    conda run -n {{conda_env}} uv sync --active --extra transcribe
+    conda run -n {{conda_env}} bash -uc 'UV_PROJECT_ENVIRONMENT="$CONDA_PREFIX" uv sync --locked --inexact --extra transcribe'
 
 install: install-conda install-python
 
@@ -22,28 +22,36 @@ install: install-conda install-python
 
 # Launch the Gradio workbench with file watching / live reload
 run:
-    conda run -n {{conda_env}} --live-stream uv run --active gradio app/app.py --watch-dirs app
+    conda run -n {{conda_env}} --live-stream bash -uc 'UV_PROJECT_ENVIRONMENT="$CONDA_PREFIX" uv run --locked --extra transcribe gradio app/app.py --watch-dirs app'
 
 # ── Python checks ──────────────────────────────────────
 
 # Run the test suite
 test:
-    conda run -n {{conda_env}} --live-stream uv run --active pytest -q
+    uv run --locked pytest -q
 
 # Run tests with verbose output
 test-verbose:
-    conda run -n {{conda_env}} --live-stream uv run --active pytest -v
+    uv run --locked pytest -v
 
-# Lint with ruff
+# Lint with Ruff
 lint:
-    conda run -n {{conda_env}} --live-stream uv run --active ruff check .
+    uv run --locked ruff check .
 
-# Type-check with mypy
+# Format Python code with Ruff
+format:
+    uv run --locked ruff format .
+
+# Check Python formatting
+format-check:
+    uv run --locked ruff format --check .
+
+# Type-check with ty
 typecheck:
-    conda run -n {{conda_env}} --live-stream uv run --active mypy .
+    uv run --locked ty check
 
-# Run lint, typecheck, and tests
-check: lint typecheck test
+# Run lint, formatting, type checking, and tests
+check: lint format-check typecheck test
 
 # ── Cleanup ────────────────────────────────────────────
 

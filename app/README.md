@@ -6,7 +6,8 @@ Gradio workbench for the local Alfred app.
 
 ```bash
 just run
-# or manually: uv run --active python app/app.py
+# Core workbench without the CUDA environment:
+# uv run --locked python app/app.py
 ```
 
 The Gradio app imports and calls Python wrappers directly; no API proxy is needed for the UI.

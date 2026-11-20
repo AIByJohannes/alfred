@@ -104,7 +104,7 @@ def _workspace_choices() -> list[tuple[str, str]]:
     return [(data["name"], workspace_id) for workspace_id, data in _read_workspaces().items()]
 
 
-def _create_workspace(name: str) -> object:
+def _create_workspace(name: str) -> dict[str, Any]:
     cleaned = name.strip()
     workspaces = _read_workspaces()
     if not cleaned:
@@ -663,7 +663,7 @@ async def _handle_send_stream(
     prompt_text: Any,
     current_msgs: list[dict],
     img_b64: str | None,
-    cwd_val: str,
+    cwd_val: str | None,
     backend_val: str,
     current_artifacts: list[dict],
     current_sid: str | None,

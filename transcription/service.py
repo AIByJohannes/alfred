@@ -63,9 +63,7 @@ class TranscriptionService:
         except ImportError:
             pass
 
-        backend_health: dict[str, Any] = (
-            self.backend.health_check() if self._backend else {}
-        )
+        backend_health: dict[str, Any] = self.backend.health_check() if self._backend else {}
 
         faster_whisper_ok = False
         nemo_ok = False
