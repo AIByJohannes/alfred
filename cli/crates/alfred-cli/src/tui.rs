@@ -144,8 +144,32 @@ pub fn draw_welcome(frame: &mut Frame, input: &str, suggestions: &[String]) {
     draw_suggestions(frame, layout.composer, suggestions);
 }
 
+#[cfg(test)]
 pub fn draw_conversation(
     frame: &mut Frame,
+    messages: &Text<'_>,
+    input: &str,
+    scroll: u16,
+    suggestions: &[String],
+    status: RunStatus,
+    follow: bool,
+) -> u16 {
+    draw_conversation_titled(
+        frame,
+        None,
+        messages,
+        input,
+        scroll,
+        suggestions,
+        status,
+        follow,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_conversation_titled(
+    frame: &mut Frame,
+    session_title: Option<&str>,
     messages: &Text<'_>,
     input: &str,
     scroll: u16,
@@ -157,11 +181,15 @@ pub fn draw_conversation(
     let mut max_scroll = 0;
 
     if let Some(transcript) = layout.transcript {
+        let block_title = match session_title.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(title) => format!("Alfred · {title}"),
+            None => "Alfred".to_string(),
+        };
         let paragraph = Paragraph::new(messages.clone())
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title("Alfred")
+                    .title(block_title)
                     .border_style(Style::default().fg(ONEDARK_BLUE)),
             )
             .style(Style::default().fg(ONEDARK_FG).bg(ONEDARK_BG))

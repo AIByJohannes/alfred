@@ -51,7 +51,7 @@ The `alfred acp` subcommand implements an Agent Communication Protocol (ACP) ser
 
 ```
 { "type": "session.start", "session_id": "<uuid>", "cwd": "<path>" }
-{ "type": "prompt.send",   "prompt": "<text>" }
+{ "type": "prompt.send",   "prompt": "<text>", "revision": "<revision from meta>" }
 { "type": "session.cancel" }
 { "type": "session.close" }
 ```
@@ -59,7 +59,7 @@ The `alfred acp` subcommand implements an Agent Communication Protocol (ACP) ser
 **Server → Client**
 
 ```
-{ "type": "meta",          "session_id": "...", "cwd": "...", "backend": "...", "transport": "acp", "version": "1" }
+{ "type": "meta",          "session_id": "...", "cwd": "...", "backend": "...", "transport": "acp", "version": "4", "revision": "..." }
 { "type": "delta",         "content": "<text>" }
 { "type": "tool_request",  "name": "<tool>", "arguments": {...} }
 { "type": "tool_result",   "name": "<tool>", "output": "...", "is_error": false }
@@ -68,7 +68,7 @@ The `alfred acp` subcommand implements an Agent Communication Protocol (ACP) ser
 { "type": "error",         "message": "...", "exit_code": null }
 ```
 
-The Python filesystem-agent wrapper launches `alfred acp`, sends the session and prompt envelopes, and persists the returned events in `.alfred-runtime/` through the same contract used by the workbench.
+The Python filesystem-agent wrapper launches `alfred acp`, sends `session.start`, and waits for `meta` before sending the prompt with the selected revision. Each prompt requires a fresh handshake. The server checks the revision under the conversation lock before accepting the turn. The wrapper persists accepted run events in `.alfred-runtime/` through the same contract used by the workbench.
 
 ## Responsibilities
 

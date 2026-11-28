@@ -8,10 +8,12 @@ from models import (
     FsAgentBackend,
 )
 from scripts.common import (
+    LEGACY_READ_ONLY,
     build_alfred_acp_command,
     build_arg_parser,
     ensure_session,
     event,
+    is_legacy_session,
     print_event,
     relay_acp_subprocess,
     select_fs_agent_backend,
@@ -26,9 +28,17 @@ async def stream_filesystem_agent(
     backend: FsAgentBackend = FS_AGENT_BACKEND_AUTO,
     images: list[dict[str, str]] | None = None,
     workspace_id: str = "general",
+    selected_revision: str | None = None,
 ) -> AsyncGenerator[dict[str, object], None]:
     selected_backend, binary = select_fs_agent_backend(backend)
-    session_id, session_dir = ensure_session(session_id)
+    try:
+        session_id, session_dir = ensure_session(session_id)
+        if is_legacy_session(session_id):
+            yield event("error", session_id=session_id, message=LEGACY_READ_ONLY)
+            return
+    except (OSError, ValueError) as error:
+        yield event("error", session_id=session_id, message=str(error))
+        return
     if binary is None:
         message = (
             "No ACP-capable `alfred` binary found. Set ALFRED_CLI_BIN or build "
@@ -38,7 +48,7 @@ async def stream_filesystem_agent(
         yield event("error", session_id=session_id, message=message)
         return
 
-    command = build_alfred_acp_command(cwd=cwd, binary_override=binary)
+    command = build_alfred_acp_command(binary_override=binary.resolve())
     request_payload: dict[str, object] = {
         "type": "fs-agent",
         "prompt": prompt,
@@ -56,6 +66,8 @@ async def stream_filesystem_agent(
         session_dir=session_dir,
         request_payload=request_payload,
         cwd=cwd,
+        require_shared_history=True,
+        selected_revision=selected_revision,
     ):
         payload.setdefault("session_id", session_id)
         yield payload

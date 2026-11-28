@@ -1,8 +1,9 @@
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::env;
 use std::io::{self, Stdout};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use alfred_core::{Message, Role};
 use alfred_tools::config::Config;
@@ -31,6 +32,8 @@ mod history;
 mod markdown;
 mod mcp_bridge;
 mod memory;
+mod openrouter;
+mod store_file;
 mod tui;
 
 use tui::{ONEDARK_BG, ONEDARK_BLUE, ONEDARK_FG, ONEDARK_GREEN, ONEDARK_RED};
@@ -67,6 +70,7 @@ enum AppEvent {
     },
     AgentDone {
         run_id: u64,
+        revision: Option<String>,
     },
 }
 
@@ -93,6 +97,8 @@ struct App {
     active_run: Option<ActiveRun>,
     next_run_id: u64,
     session_id: String,
+    selected_revision: Option<String>,
+    session_title: Option<String>,
     workspace_id: String,
     skills: Vec<cersei::tools::skills::SkillMeta>,
     project_root: PathBuf,
@@ -105,7 +111,7 @@ struct App {
 }
 
 impl App {
-    async fn new() -> Self {
+    async fn new() -> Result<Self> {
         let config = Config::load().await.unwrap_or_default();
         // Check both config and environment variable
         let mode = if config.openrouter_api_key.is_some() || env::var("OPENROUTER_API_KEY").is_ok()
@@ -127,7 +133,7 @@ impl App {
         let project_root = env::current_dir().unwrap_or_default();
         let skills = discover_skills(&project_root);
 
-        Self {
+        Ok(Self {
             messages,
             input: String::new(),
             streaming_idx: None,
@@ -138,7 +144,9 @@ impl App {
             config,
             active_run: None,
             next_run_id: 1,
-            session_id: new_session_id(),
+            session_id: history::unique_session_id(&history::sessions_dir())?,
+            selected_revision: None,
+            session_title: None,
             workspace_id: "general".into(),
             skills,
             project_root,
@@ -148,7 +156,7 @@ impl App {
             images: Vec::new(),
             questions: None,
             pending_question: None,
-        }
+        })
     }
 
     fn is_running(&self) -> bool {
@@ -229,17 +237,25 @@ impl App {
             .push(Message::new(Role::Assistant, content.into()));
     }
 
+    fn push_history_tools(&mut self, events: &serde_json::Value) {
+        for event in events.as_array().into_iter().flatten() {
+            let name = event["name"].as_str().unwrap_or("Tool");
+            match event["type"].as_str() {
+                Some("tool_request") => self.push_tool_start(name, &event["arguments"]),
+                Some("tool_result") => self.push_tool_end(
+                    name,
+                    event["output"].as_str().unwrap_or(""),
+                    event["is_error"] == true,
+                ),
+                _ => {}
+            }
+        }
+    }
+
     fn push_tool_start(&mut self, name: &str, input: &serde_json::Value) {
         self.streaming_idx = None;
         self.follow = true;
         let args = serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
-        #[cfg(not(test))]
-        let _ = history::record_event(
-            &self.session_id,
-            serde_json::json!({
-                "type": "tool_request", "name": name, "arguments": input,
-            }),
-        );
         self.messages.push(Message::new(
             Role::Tool,
             format!(
@@ -252,13 +268,6 @@ impl App {
     fn push_tool_end(&mut self, name: &str, result: &str, is_error: bool) {
         self.streaming_idx = None;
         self.follow = true;
-        #[cfg(not(test))]
-        let _ = history::record_event(
-            &self.session_id,
-            serde_json::json!({
-                "type": "tool_result", "name": name, "output": result, "is_error": is_error,
-            }),
-        );
         let marker = if is_error { "❌" } else { "✅" };
         self.messages.push(Message::new(
             Role::Tool,
@@ -291,14 +300,37 @@ impl App {
         slash_suggestions(&self.input, &self.skills)
     }
 
-    fn clear_conversation(&mut self) {
+    fn clear_conversation(&mut self) -> bool {
+        self.clear_conversation_in(&history::sessions_dir())
+    }
+
+    fn reset_conversation(&mut self) {
         self.images.clear();
         self.messages
             .retain(|message| matches!(message.role, Role::System));
         self.streaming_idx = None;
         self.scroll = 0;
         self.follow = true;
-        self.session_id = new_session_id();
+        self.history.clear();
+        self.history_pos = None;
+        self.draft.clear();
+        self.pending_question = None;
+        self.session_title = None;
+        self.selected_revision = None;
+    }
+
+    fn clear_conversation_in(&mut self, root: &Path) -> bool {
+        match history::unique_session_id(root) {
+            Ok(id) => {
+                self.reset_conversation();
+                self.session_id = id;
+                true
+            }
+            Err(error) => {
+                self.push_notice(format!("Could not reserve a new conversation: {error}"));
+                false
+            }
+        }
     }
 
     fn recall_previous(&mut self) {
@@ -342,12 +374,127 @@ impl App {
     }
 }
 
-fn new_session_id() -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    format!("tui-{}-{millis}", std::process::id())
+fn tool_result_text(content: &cersei::types::ToolResultContent) -> String {
+    match content {
+        cersei::types::ToolResultContent::Text(text) => text.clone(),
+        cersei::types::ToolResultContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|block| match block {
+                cersei::types::ContentBlock::Text { text } => Some(text.clone()),
+                cersei::types::ContentBlock::Image { .. } => Some("[image]".to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn display_messages_from_transcript(
+    messages: &[cersei::types::Message],
+) -> (Vec<Message>, Vec<String>) {
+    let mut display = Vec::new();
+    let mut user_history = Vec::new();
+    let mut tool_names: HashMap<String, String> = HashMap::new();
+
+    for message in messages {
+        if matches!(message.role, cersei::types::Role::System) {
+            continue;
+        }
+        let base_role = match message.role {
+            cersei::types::Role::User => Role::User,
+            cersei::types::Role::Assistant => Role::Assistant,
+            cersei::types::Role::System => continue,
+        };
+        let mut user_text_parts = Vec::new();
+        let mut user_image_count = 0usize;
+
+        for block in message.content_blocks() {
+            match block {
+                cersei::types::ContentBlock::Text { text } => {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if matches!(base_role, Role::User) {
+                        user_text_parts.push(text);
+                    } else {
+                        display.push(Message::new(Role::Assistant, text));
+                    }
+                }
+                cersei::types::ContentBlock::Image { .. } => {
+                    if matches!(base_role, Role::User) {
+                        user_image_count += 1;
+                    } else {
+                        display.push(Message::new(Role::Assistant, "[image]".to_string()));
+                    }
+                }
+                cersei::types::ContentBlock::ToolUse { id, name, input } => {
+                    tool_names.insert(id, name.clone());
+                    let args =
+                        serde_json::to_string_pretty(&input).unwrap_or_else(|_| input.to_string());
+                    display.push(Message::new(
+                        Role::Tool,
+                        format!(
+                            "🔧 {name}\n{}",
+                            truncate_chars(&args, MAX_TOOL_DISPLAY_CHARS)
+                        ),
+                    ));
+                }
+                cersei::types::ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => {
+                    let name = tool_names
+                        .get(&tool_use_id)
+                        .map(String::as_str)
+                        .unwrap_or("tool");
+                    let output = tool_result_text(&content);
+                    let marker = if is_error.unwrap_or(false) {
+                        "❌"
+                    } else {
+                        "✅"
+                    };
+                    display.push(Message::new(
+                        Role::Tool,
+                        format!(
+                            "{marker} {name}\n{}",
+                            truncate_chars(&output, MAX_TOOL_DISPLAY_CHARS)
+                        ),
+                    ));
+                }
+                cersei::types::ContentBlock::Thinking { thinking, .. } => {
+                    if !thinking.trim().is_empty() {
+                        display.push(Message::new(
+                            Role::Assistant,
+                            format!(
+                                "💭 Thinking\n{}",
+                                truncate_chars(&thinking, MAX_TOOL_DISPLAY_CHARS)
+                            ),
+                        ));
+                    }
+                }
+                cersei::types::ContentBlock::RedactedThinking { .. }
+                | cersei::types::ContentBlock::Document { .. }
+                | cersei::types::ContentBlock::Opaque => {}
+            }
+        }
+
+        if matches!(base_role, Role::User) && (!user_text_parts.is_empty() || user_image_count > 0)
+        {
+            let joined = user_text_parts.join("\n");
+            if !joined.trim().is_empty() {
+                user_history.push(joined.clone());
+            }
+            let visible = match (joined.is_empty(), user_image_count) {
+                (false, 0) => joined,
+                (false, count) => format!("{joined}\n[{count} image attachment(s)]"),
+                (true, count) => format!("[{count} image attachment(s)]"),
+            };
+            display.push(Message::new(Role::User, visible));
+        }
+    }
+
+    (display, user_history)
 }
 
 fn truncate_chars(value: &str, limit: usize) -> String {
@@ -497,11 +644,11 @@ fn help_text() -> String {
         "Commands".to_string(),
         "  /skills              list available skills".to_string(),
         "  /<skill> [args]      run a skill by name (Tab completes)".to_string(),
-        "  /chats               browse saved conversations".to_string(),
-        "  /resume <id>         reopen a saved conversation".to_string(),
+        "  /chats [deleted|--all] browse saved (or deleted) conversations".to_string(),
+        "  /resume <id> [--cwd <dir>]  reopen a saved conversation".to_string(),
         "  /fork                inherit exact model context in a new chat".to_string(),
         "  /rename <title>      rename the current conversation".to_string(),
-        "  /delete              hide the current chat; /restore <id> recovers it".to_string(),
+        "  /delete [id]         hide this (or another) chat; /restore <id> recovers it".to_string(),
         "  /trace [id]          inspect full model/tool payloads".to_string(),
         "  /new                 start a fresh conversation".to_string(),
         "  /help                show this help".to_string(),
@@ -546,11 +693,30 @@ fn send_prompt(app: &mut App, visible: String, prompt: String, tx: &mpsc::Sender
         .map(|message| message.content.clone())
         .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
 
-    if let Err(error) = history::bind(&history::sessions_dir(), &app.session_id, &app.workspace_id)
-    {
-        app.push_notice(format!("Could not open conversation: {error}"));
-        return;
-    }
+    let root = history::sessions_dir();
+    let prepared = history::lock(&root, &app.session_id).and_then(|lock| {
+        let selected = match &app.selected_revision {
+            Some(selected) => selected.clone(),
+            None => history::empty_revision()?,
+        };
+        history::check_revision(&root, &app.session_id, &selected)?;
+        let directory = history::prepare_turn(
+            &root, &history::runtime_sessions_dir(), &app.session_id, &app.workspace_id,
+            None, &app.project_root,
+        )?;
+        if dunce::canonicalize(std::env::current_dir()?)? != directory {
+            anyhow::bail!("This conversation uses {}. Relaunch the terminal interface from that directory to continue.", directory.display());
+        }
+        Ok((lock, directory, selected))
+    });
+    let (run_lock, working_dir, selected_revision) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            app.push_notice(format!("Could not continue conversation: {error}"));
+            return;
+        }
+    };
+    app.selected_revision = Some(selected_revision);
     app.input.clear();
     let images = std::mem::take(&mut app.images);
     let visible = if images.is_empty() {
@@ -567,6 +733,8 @@ fn send_prompt(app: &mut App, visible: String, prompt: String, tx: &mpsc::Sender
     });
     app.questions = Some(questions.clone());
     spawn_agent(AgentRun {
+        run_lock,
+        working_dir,
         system_prompt,
         session_id: app.session_id.clone(),
         workspace_id: app.workspace_id.clone(),
@@ -629,8 +797,9 @@ fn handle_chat_submit(app: &mut App, content: &str, tx: &mpsc::Sender<AppEvent>)
             Some(false)
         }
         "new" => {
-            app.clear_conversation();
-            app.push_notice("New conversation.");
+            if app.clear_conversation() {
+                app.push_notice("New conversation.");
+            }
             app.input.clear();
             Some(false)
         }
@@ -698,52 +867,58 @@ fn load_image(path: &Path) -> Result<acp::AcpImage> {
 }
 
 async fn handle_history_submit(app: &mut App, content: &str) -> bool {
+    handle_history_submit_in(app, content, &history::sessions_dir()).await
+}
+
+async fn handle_history_submit_in(app: &mut App, content: &str, root: &Path) -> bool {
     let (name, args) = content
         .split_once(char::is_whitespace)
         .unwrap_or((content, ""));
     let name = name.trim_start_matches('/');
+    let trimmed_args = args.trim();
     if content.starts_with('/')
         && matches!(
             name,
             "workspaces" | "workspace" | "workspace-new" | "workspace-rename" | "workspace-delete"
         )
     {
-        let root = history::sessions_dir();
-        let result = match name {
+        let result = history::import_runtime_catalog(root).and_then(|()| match name {
             "workspace-new" => history::workspace_command(
-                &root,
+                root,
                 &[
                     "create".into(),
                     uuid::Uuid::new_v4().to_string(),
-                    args.trim().into(),
+                    trimmed_args.into(),
                 ],
             ),
             "workspace-rename" => history::workspace_command(
-                &root,
+                root,
                 &[
                     "rename".into(),
                     app.workspace_id.clone(),
-                    args.trim().into(),
+                    trimmed_args.into(),
                 ],
             ),
             "workspace-delete" => {
-                history::workspace_command(&root, &["delete".into(), app.workspace_id.clone()])
+                history::workspace_command(root, &["delete".into(), app.workspace_id.clone()])
             }
-            _ => history::workspace_command(&root, &["list".into()]),
-        };
+            _ => history::workspace_command(root, &["list".into()]),
+        });
         match result {
             Ok(catalog) => {
                 if name == "workspace" {
-                    if catalog.get(args.trim()).is_none() {
+                    if trimmed_args.is_empty() || catalog.get(trimmed_args).is_none() {
                         app.push_notice("Workspace not found; selection preserved.");
-                    } else {
-                        app.clear_conversation();
-                        app.workspace_id = args.trim().into();
-                        app.push_notice(format!("Workspace: {}", catalog[args.trim()]["name"]));
+                    } else if app.clear_conversation_in(root) {
+                        app.workspace_id = trimmed_args.into();
+                        let ws_name = catalog[trimmed_args]["name"]
+                            .as_str()
+                            .unwrap_or(trimmed_args);
+                        app.push_notice(format!("Workspace: {ws_name}"));
                     }
                 } else {
                     if name == "workspace-delete" {
-                        app.clear_conversation();
+                        app.clear_conversation_in(root);
                         app.workspace_id = "general".into();
                     }
                     app.push_notice(format!(
@@ -765,81 +940,197 @@ async fn handle_history_submit(app: &mut App, content: &str) -> bool {
     {
         return false;
     }
-    let arguments = match name {
-        "chats" => vec!["list".into()],
-        "resume" | "trace" => vec!["show".into(), args.trim().to_string()],
-        "restore" => vec!["restore".into(), args.trim().to_string()],
+    if name == "resume" && trimmed_args.is_empty() {
+        app.push_notice(
+            "Usage: /resume <id> [--cwd <dir>] (use /chats to list saved conversations). Previous selection preserved.",
+        );
+        app.input.clear();
+        return true;
+    }
+    if name == "restore" && trimmed_args.is_empty() {
+        app.push_notice(
+            "Usage: /restore <id> (use /chats deleted to list hidden conversations). Previous selection preserved.",
+        );
+        app.input.clear();
+        return true;
+    }
+    let delete_target = if name == "delete" && !trimmed_args.is_empty() {
+        trimmed_args.to_string()
+    } else {
+        app.session_id.clone()
+    };
+    let (resume_id, resume_directory) = if name == "resume" {
+        trimmed_args
+            .split_once(" --cwd ")
+            .map_or((trimmed_args, None), |(id, directory)| {
+                (id.trim(), Some(Path::new(directory.trim())))
+            })
+    } else {
+        (trimmed_args, None)
+    };
+    let mut arguments = match name {
+        "chats" => {
+            let mut list_args = vec!["list".into()];
+            match trimmed_args {
+                "--all" | "all" => list_args.push("--all".into()),
+                "--deleted" | "deleted" => list_args.push("--deleted".into()),
+                _ => {}
+            }
+            list_args
+        }
+        "resume" | "trace" => vec!["show".into(), resume_id.to_string()],
+        "restore" => vec!["restore".into(), trimmed_args.to_string()],
         "rename" => vec![
             "rename".into(),
             app.session_id.clone(),
-            args.trim().to_string(),
+            trimmed_args.to_string(),
         ],
+        "delete" => vec!["delete".into(), delete_target.clone()],
         _ => vec![name.into(), app.session_id.clone()],
     };
-    let mut arguments = arguments;
-    if name == "trace" && args.trim().is_empty() {
+    if name == "trace" && trimmed_args.is_empty() {
         arguments[1] = app.session_id.clone();
     }
     arguments.extend(["--workspace".into(), app.workspace_id.clone()]);
-    let result = history::command(&history::sessions_dir(), &arguments).await;
+    if name == "fork" {
+        if let Some(revision) = &app.selected_revision {
+            arguments.extend(["--revision".into(), revision.clone()]);
+        }
+    }
+    let result = history::command(root, &arguments).await;
     match result {
         Ok(value) => {
             if name == "resume" || name == "fork" {
                 let id = value["id"].as_str().unwrap_or("").to_string();
-                let loaded =
-                    history::command(&history::sessions_dir(), &["show".into(), id.clone()]).await;
+                let loaded = if name == "resume" {
+                    Ok(value)
+                } else {
+                    history::command(
+                        root,
+                        &[
+                            "show".into(),
+                            id.clone(),
+                            "--workspace".into(),
+                            app.workspace_id.clone(),
+                        ],
+                    )
+                    .await
+                };
                 match loaded.and_then(|data| {
-                    Ok(serde_json::from_value::<Vec<cersei::types::Message>>(
+                    let title = data["title"].as_str().map(str::to_string);
+                    let messages = serde_json::from_value::<Vec<cersei::types::Message>>(
                         data["messages"].clone(),
-                    )?)
-                }) {
-                    Ok(messages) => {
-                        let display: Vec<Message> = messages
-                            .iter()
-                            .map(|message| {
-                                let role = match message.role {
-                                    cersei::types::Role::User => Role::User,
-                                    cersei::types::Role::System => Role::System,
-                                    _ => Role::Assistant,
-                                };
-                                Message::new(role, message.get_all_text())
+                    )?;
+                    let saved = data["working_dir"].as_str().map(Path::new);
+                    let unavailable = saved.is_some_and(|path| {
+                        !dunce::canonicalize(path).is_ok_and(|actual| actual == path && actual.is_dir())
+                    });
+                    if name == "resume" && data["legacy"] != true && !unavailable {
+                        let launch_dir = dunce::canonicalize(&app.project_root)?;
+                        let explicit = resume_directory
+                            .map(|path| {
+                                if path.as_os_str().is_empty() {
+                                    anyhow::bail!("Specify a directory after --cwd");
+                                }
+                                dunce::canonicalize(launch_dir.join(path)).map_err(Into::into)
                             })
-                            .collect();
-                        app.clear_conversation();
-                        app.messages.extend(
-                            display
-                                .into_iter()
-                                .filter(|m| !matches!(m.role, Role::System)),
-                        );
-                        app.session_id = id;
-                        app.history = app
-                            .messages
-                            .iter()
-                            .filter(|m| matches!(m.role, Role::User))
-                            .map(|m| m.content.clone())
-                            .collect();
+                            .transpose()?;
+                        if explicit.as_ref().is_some_and(|path| path != &launch_dir) {
+                            anyhow::bail!("Relaunch Alfred from the selected directory before resuming");
+                        }
+                        if let Some(saved) = saved {
+                            if saved != launch_dir {
+                                anyhow::bail!("Relaunch Alfred from {} before resuming", saved.display());
+                            }
+                        } else if explicit.is_none() {
+                            anyhow::bail!("This chat has no saved tool directory. Use /resume {id} --cwd . to bind the current directory");
+                        }
+                        let _lock = history::lock(root, &id)?;
+                        history::prepare_turn(
+                            root, &history::runtime_sessions_dir(), &id, &app.workspace_id,
+                            explicit.as_deref(), &launch_dir,
+                        )?;
                     }
-                    Err(error) => app.push_notice(format!("Could not load chat: {error}")),
+                    let warning = if unavailable {
+                        Some("Saved working directory is unavailable. Conversation opened read-only.".into())
+                    } else {
+                        data["events_warning"].as_str().map(str::to_string)
+                    };
+                    let revision = data["revision"].as_str().map(str::to_string);
+                    Ok((title, messages, data["legacy"] == true, warning, data["attempts"].clone(), data["events"].clone(), revision))
+                }) {
+                    Ok((title, messages, legacy, warning, attempts, events, revision)) => {
+                        let (display, user_history) = display_messages_from_transcript(&messages);
+                        app.reset_conversation();
+                        app.messages.extend(display);
+                        for attempt in attempts.as_array().into_iter().flatten() {
+                            if attempt["status"] == "completed" {
+                                continue;
+                            }
+                            if let Some(prompt) = attempt["prompt"].as_str() {
+                                app.messages.push(Message::new(Role::User, prompt.into()));
+                            }
+                            app.push_history_tools(&attempt["events"]);
+                            app.push_notice(format!("Turn {}.", attempt["status"].as_str().unwrap_or("interrupted")));
+                        }
+                        app.session_id = id.clone();
+                        app.session_title = title;
+                        app.selected_revision = revision;
+                        app.history = user_history;
+                        if let Some(warning) = warning {
+                            app.push_notice(warning);
+                        }
+                        if legacy {
+                            app.push_history_tools(&events);
+                            app.push_notice("Legacy Gradio conversation opened read-only. Original model context is unavailable.");
+                        } else if !tui::conversation_started(&app.messages) {
+                            app.push_notice(format!("Resumed empty conversation {id}."));
+                        }
+                    }
+                    Err(error) => app.push_notice(format!(
+                        "Could not load chat (previous selection preserved): {error}"
+                    )),
                 }
             } else if name == "chats" {
-                let lines: Vec<String> = value
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|item| {
-                        format!(
-                            "{}  {}",
-                            item["id"].as_str().unwrap_or(""),
-                            item["prompt"].as_str().unwrap_or("")
-                        )
-                    })
-                    .collect();
-                app.push_notice(format!(
-                    "Saved conversations\n{}\nUse /resume <id>.",
-                    lines.join("\n")
-                ));
+                let items = value.as_array().map(Vec::as_slice).unwrap_or(&[]);
+                if items.is_empty() {
+                    let kind = if matches!(trimmed_args, "--deleted" | "deleted") {
+                        "deleted conversations"
+                    } else {
+                        "saved conversations"
+                    };
+                    app.push_notice(format!("No {kind} in workspace '{}'.", app.workspace_id));
+                } else {
+                    let lines: Vec<String> = items
+                        .iter()
+                        .map(|item| {
+                            let id = item["id"].as_str().unwrap_or("");
+                            let title = item["title"]
+                                .as_str()
+                                .or_else(|| item["prompt"].as_str())
+                                .unwrap_or("");
+                            let deleted_tag = if item["deleted"].as_bool().unwrap_or(false) {
+                                " [deleted]"
+                            } else {
+                                ""
+                            };
+                            let legacy_tag = if item["legacy"] == true {
+                                " [read-only]"
+                            } else {
+                                ""
+                            };
+                            format!("{id}{deleted_tag}{legacy_tag}  {title}")
+                        })
+                        .collect();
+                    let hint = if matches!(trimmed_args, "--deleted" | "deleted") {
+                        "Use /restore <id> to recover a conversation."
+                    } else {
+                        "Use /resume <id> to reopen, or /chats deleted to browse hidden chats."
+                    };
+                    app.push_notice(format!("Saved conversations\n{}\n{hint}", lines.join("\n")));
+                }
             } else if name == "trace" {
-                let path = history::sessions_dir().join(format!("{}.trace.json", arguments[1]));
+                let path = root.join(format!("{}.trace.json", arguments[1]));
                 let payload = serde_json::to_string_pretty(&value).unwrap();
                 match std::fs::write(&path, &payload) {
                     Ok(()) => app.push_notice(format!(
@@ -848,17 +1139,30 @@ async fn handle_history_submit(app: &mut App, content: &str) -> bool {
                     )),
                     Err(error) => app.push_notice(format!("Could not export trace: {error}")),
                 }
+            } else if name == "rename" {
+                let title = value["title"].as_str().unwrap_or(trimmed_args).to_string();
+                app.session_title = Some(title.clone());
+                app.push_notice(format!("Renamed conversation to: {title}"));
             } else if name == "delete" {
-                app.clear_conversation();
+                let deleted_id = value["id"].as_str().unwrap_or(&delete_target).to_string();
+                if deleted_id == app.session_id {
+                    app.clear_conversation_in(root);
+                }
                 app.push_notice(format!(
-                    "Conversation hidden. Restore with /restore {}",
-                    value["id"]
+                    "Conversation hidden. Restore with /restore {deleted_id}"
+                ));
+            } else if name == "restore" {
+                let restored_id = value["id"].as_str().unwrap_or(trimmed_args);
+                app.push_notice(format!(
+                    "Conversation restored: {restored_id}. Use /resume {restored_id} to reopen it."
                 ));
             } else {
                 app.push_notice(format!("{name}: {value}"));
             }
         }
-        Err(error) => app.push_notice(format!("{name} failed: {error}")),
+        Err(error) => {
+            app.push_notice(format!("{name} failed (selection preserved): {error}"));
+        }
     }
     app.input.clear();
     true
@@ -909,17 +1213,50 @@ fn print_json_event(event_type: &str, fields: &[(&str, &str)]) {
     println!("{}", serde_json::Value::Object(map));
 }
 
-fn openrouter_model() -> String {
-    let model = std::env::var("OPENROUTER_MODEL")
+fn openrouter_provider(
+    api_key: &str,
+    system_prompt: String,
+) -> Result<(Box<dyn cersei::provider::Provider>, memory::ModelContext)> {
+    let configured_model = env::var("OPENROUTER_MODEL")
         .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "google/gemini-3.5-flash".to_string());
+        .filter(|model| !model.trim().is_empty())
+        .unwrap_or_else(|| "google/gemini-3.5-flash".into());
+    let model = configured_model
+        .strip_prefix("openrouter/")
+        .unwrap_or(&configured_model);
+    let entry = cersei::provider::router::all_providers()
+        .iter()
+        .find(|entry| entry.id == "openrouter")
+        .ok_or_else(|| anyhow::anyhow!("OpenRouter is unavailable in this provider build"))?;
+    let endpoint = entry.resolved_api_base();
+    openrouter_at(api_key, system_prompt, model, &endpoint)
+}
 
-    if model.starts_with("openrouter/") {
-        model
-    } else {
-        format!("openrouter/{model}")
+fn openrouter_at(
+    api_key: &str,
+    system_prompt: String,
+    model: &str,
+    endpoint: &str,
+) -> Result<(Box<dyn cersei::provider::Provider>, memory::ModelContext)> {
+    let url =
+        url::Url::parse(endpoint).map_err(|_| anyhow::anyhow!("Invalid OpenRouter endpoint"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        anyhow::bail!("OpenRouter endpoint must be an HTTP(S) base URL without embedded credentials, a query, or a fragment");
     }
+    let provider = openrouter::OpenRouter::new(api_key.trim(), endpoint, model)?;
+    Ok((
+        Box::new(provider),
+        memory::ModelContext {
+            model: model.into(),
+            system_prompt,
+            endpoint: Some(endpoint.into()),
+        },
+    ))
 }
 
 fn memory_paths() -> (PathBuf, PathBuf) {
@@ -947,28 +1284,29 @@ async fn run_json_mode(
             std::process::exit(1);
         }
     };
-    env::set_var("OPENROUTER_API_KEY", &api_key);
 
     let system_prompt = alfred_tools::config::load_system_prompt()
         .await
         .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
 
-    let (provider, resolved_model) =
-        match cersei::provider::router::from_model_string(&openrouter_model()) {
-            Ok(provider) => provider,
-            Err(e) => {
-                eprintln!(
-                    "{}",
-                    serde_json::json!({
-                        "type": "error",
-                        "message": format!("Failed to initialize provider: {e}"),
-                    })
-                );
-                std::process::exit(1);
-            }
-        };
+    let (provider, model_context) = match openrouter_provider(&api_key, system_prompt) {
+        Ok(provider) => provider,
+        Err(e) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "type": "error",
+                    "message": format!("Failed to initialize provider: {e}"),
+                })
+            );
+            std::process::exit(1);
+        }
+    };
 
+    memory::ensure_supported_provider(provider.as_ref())?;
     let (db_path, sessions_dir) = memory_paths();
+    let db_path = std::path::absolute(db_path)?;
+    let sessions_dir = std::path::absolute(sessions_dir)?;
     let memory = match memory::AlfredMemory::open(&db_path, &sessions_dir) {
         Ok(memory) => memory,
         Err(e) => {
@@ -983,8 +1321,21 @@ async fn run_json_mode(
         }
     };
 
-    let working_dir = cwd.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    let mut tools = cersei::tools::coding();
+    let sid = match session_id {
+        Some(id) => id,
+        None => history::unique_session_id(&sessions_dir)?,
+    };
+    let _run_lock = history::lock(&sessions_dir, &sid)?;
+    let working_dir = history::prepare_turn(
+        &sessions_dir,
+        &history::runtime_sessions_dir(),
+        &sid,
+        "general",
+        cwd.as_deref(),
+        &std::env::current_dir()?,
+    )?;
+    std::env::set_current_dir(&working_dir)?;
+    let mut tools = acp::coding_tools();
     tools.push(Box::new(
         cersei::tools::skill_tool::SkillTool::new()
             .with_project_root(&working_dir)
@@ -994,17 +1345,21 @@ async fn run_json_mode(
         tools.push(mcp_tool);
     }
 
-    let mut agent_builder = cersei::Agent::builder()
-        .provider_boxed(provider)
-        .model(resolved_model)
+    let builder = cersei::Agent::builder()
         .tools(tools)
-        .system_prompt(system_prompt)
-        .working_dir(&working_dir)
-        .memory(memory);
-
-    if let Some(ref sid) = session_id {
-        agent_builder = agent_builder.session_id(sid);
-    }
+        .working_dir(&working_dir);
+    let attempt_id = uuid::Uuid::new_v4();
+    let agent_builder = memory
+        .with_attempt(attempt_id)
+        .prepare_agent(
+            builder,
+            &sid,
+            provider,
+            model_context,
+            vec![],
+            &CancellationToken::new(),
+        )
+        .await?;
 
     let agent = match agent_builder.build() {
         Ok(agent) => agent,
@@ -1020,6 +1375,7 @@ async fn run_json_mode(
         }
     };
 
+    let mut attempt = history::Attempt::start(&sessions_dir, &sid, prompt, attempt_id)?;
     let agent = std::sync::Arc::new(agent);
     let mut stream = agent.run_stream(prompt);
 
@@ -1029,7 +1385,10 @@ async fn run_json_mode(
             cersei::AgentEvent::TextDelta(content) => {
                 print_json_event("delta", &[("content", &content)]);
             }
-            cersei::AgentEvent::ToolStart { name, input, .. } => {
+            cersei::AgentEvent::ToolStart { name, input, id } => {
+                attempt.record(serde_json::json!({
+                    "type": "tool_request", "name": name, "arguments": input, "tool_use_id": id
+                }))?;
                 let args_str = input.to_string();
                 print_json_event("tool_request", &[("name", &name), ("arguments", &args_str)]);
             }
@@ -1037,8 +1396,12 @@ async fn run_json_mode(
                 name,
                 result,
                 is_error,
+                id,
                 ..
             } => {
+                attempt.record(serde_json::json!({
+                    "type": "tool_result", "name": name, "output": result, "is_error": is_error, "tool_use_id": id
+                }))?;
                 print_json_event(
                     "tool_result",
                     &[
@@ -1061,6 +1424,7 @@ async fn run_json_mode(
     }
 
     if completed {
+        attempt.record_completion();
         print_json_event("done", &[("result", "completed")]);
     } else {
         print_json_event(
@@ -1083,10 +1447,7 @@ fn parse_acp_args() -> Option<Option<PathBuf>> {
     let mut i = 2;
     while i < args.len() {
         if args[i] == "--cwd" && i + 1 < args.len() {
-            let p = PathBuf::from(&args[i + 1]);
-            if p.is_dir() {
-                cwd = Some(p);
-            }
+            cwd = Some(PathBuf::from(&args[i + 1]));
             i += 2;
         } else {
             i += 1;
@@ -1137,10 +1498,7 @@ async fn main() -> Result<()> {
                     i += 1;
                 }
                 "--cwd" if i + 1 < args.len() => {
-                    let p = PathBuf::from(&args[i + 1]);
-                    if p.is_dir() {
-                        cwd = Some(p);
-                    }
+                    cwd = Some(PathBuf::from(&args[i + 1]));
                     i += 1;
                 }
                 "--session-id" if i + 1 < args.len() => {
@@ -1152,9 +1510,6 @@ async fn main() -> Result<()> {
             i += 1;
         }
         if let Some(p) = prompt {
-            if let Some(ref dir) = cwd {
-                std::env::set_current_dir(dir)?;
-            }
             return run_json_mode(&p, cwd, session_id).await;
         }
     }
@@ -1171,7 +1526,7 @@ async fn main() -> Result<()> {
     spawn_input_reader(tx.clone());
     spawn_tick(tx.clone());
 
-    let mut app = App::new().await;
+    let mut app = App::new().await?;
 
     loop {
         let suggestions = app.slash_suggestions();
@@ -1220,8 +1575,9 @@ async fn main() -> Result<()> {
                 AppMode::Chat => {
                     if tui::conversation_started(&app.messages) {
                         let messages = tui::render_transcript(&app.messages);
-                        let max_scroll = tui::draw_conversation(
+                        let max_scroll = tui::draw_conversation_titled(
                             frame,
+                            app.session_title.as_deref(),
                             &messages,
                             &app.input,
                             app.scroll,
@@ -1455,7 +1811,14 @@ async fn main() -> Result<()> {
                     app.finish_run(run_id);
                 }
             }
-            AppEvent::AgentDone { run_id } => app.finish_run(run_id),
+            AppEvent::AgentDone { run_id, revision } => {
+                if app.event_is_current(run_id) {
+                    if let Some(revision) = revision {
+                        app.selected_revision = Some(revision);
+                    }
+                    app.finish_run(run_id);
+                }
+            }
             AppEvent::Tick => {}
             _ => {}
         }
@@ -1497,6 +1860,8 @@ fn spawn_tick(tx: mpsc::Sender<AppEvent>) {
 }
 
 struct AgentRun {
+    run_lock: std::fs::File,
+    working_dir: PathBuf,
     system_prompt: String,
     session_id: String,
     workspace_id: String,
@@ -1511,6 +1876,8 @@ struct AgentRun {
 
 fn spawn_agent(run: AgentRun) {
     let AgentRun {
+        run_lock,
+        working_dir,
         system_prompt,
         session_id,
         workspace_id,
@@ -1523,34 +1890,31 @@ fn spawn_agent(run: AgentRun) {
         cancel_token,
     } = run;
     tokio::spawn(async move {
-        let _run_lock = match history::lock(&history::sessions_dir(), &session_id) {
-            Ok(lock) => lock,
-            Err(error) => {
+        let _run_lock = run_lock;
+        let config = Config::load().await.unwrap_or_default();
+
+        let (provider, model_context) = match openrouter_provider(&api_key, system_prompt) {
+            Ok(provider) => provider,
+            Err(e) => {
                 let _ = tx
                     .send(AppEvent::AgentError {
                         run_id,
-                        message: error.to_string(),
+                        message: e.to_string(),
                     })
                     .await;
                 return;
             }
         };
-        env::set_var("OPENROUTER_API_KEY", &api_key);
-        let config = Config::load().await.unwrap_or_default();
 
-        let (provider, resolved_model) =
-            match cersei::provider::router::from_model_string(&openrouter_model()) {
-                Ok(provider) => provider,
-                Err(e) => {
-                    let _ = tx
-                        .send(AppEvent::AgentError {
-                            run_id,
-                            message: e.to_string(),
-                        })
-                        .await;
-                    return;
-                }
-            };
+        if let Err(error) = memory::ensure_supported_provider(provider.as_ref()) {
+            let _ = tx
+                .send(AppEvent::AgentError {
+                    run_id,
+                    message: error.to_string(),
+                })
+                .await;
+            return;
+        }
 
         let (db_path, sessions_dir) = memory_paths();
         let memory = match memory::AlfredMemory::open_scoped(&db_path, &sessions_dir, &workspace_id)
@@ -1567,64 +1931,48 @@ fn spawn_agent(run: AgentRun) {
             }
         };
 
-        let working_dir = std::env::current_dir().unwrap_or_default();
-        let mut tools = cersei::tools::coding();
-        tools.push(Box::new(clarification::AskUser {
-            control: questions,
-            token: cancel_token.clone(),
-        }));
-        tools.push(Box::new(history::KnowledgeSearch {
-            root: history::sessions_dir(),
-            workspace: workspace_id.clone(),
-        }));
-        tools.push(Box::new(
-            cersei::tools::skill_tool::SkillTool::new()
-                .with_project_root(&working_dir)
-                .with_extra_path(working_dir.join("skills")),
-        ));
-        if let Some(mcp_tool) = mcp_bridge::connect_tool(&config.mcp_servers).await {
-            tools.push(mcp_tool);
-        }
-
-        let initial_messages = if images.is_empty() {
-            None
-        } else {
-            use cersei::memory::Memory as _;
-            match memory.load(&session_id).await {
-                Ok(mut history) => {
-                    let blocks = images
-                        .into_iter()
-                        .map(|image| {
-                            cersei::types::ContentBlock::image_base64(image.media_type, image.data)
-                        })
-                        .collect();
-                    history.push(cersei::types::Message::user_blocks(blocks));
-                    Some(history)
-                }
-                Err(error) => {
-                    let _ = tx
-                        .send(AppEvent::AgentError {
-                            run_id,
-                            message: error.to_string(),
-                        })
-                        .await;
-                    return;
-                }
+        let images = images
+            .into_iter()
+            .map(|image| cersei::types::ContentBlock::image_base64(image.media_type, image.data))
+            .collect();
+        let builder = cersei::Agent::builder()
+            .working_dir(&working_dir)
+            .cancel_token(cancel_token.clone());
+        let attempt_id = uuid::Uuid::new_v4();
+        let builder = match memory
+            .with_attempt(attempt_id)
+            .prepare_agent(
+                builder,
+                &session_id,
+                provider,
+                model_context,
+                images,
+                &cancel_token,
+            )
+            .await
+        {
+            Ok(builder) => builder,
+            Err(error) => {
+                let _ = tx
+                    .send(AppEvent::AgentError {
+                        run_id,
+                        message: error.to_string(),
+                    })
+                    .await;
+                return;
             }
         };
-        let mut builder = cersei::Agent::builder()
-            .provider_boxed(provider)
-            .model(resolved_model)
-            .tools(tools)
-            .system_prompt(system_prompt)
-            .session_id(session_id)
-            .memory(memory)
-            .working_dir(working_dir)
-            .cancel_token(cancel_token.clone());
-        if let Some(messages) = initial_messages {
-            builder = builder.with_messages(messages);
-        }
-        let agent = match builder.build() {
+        let tools = acp::conversation_tools(
+            &config,
+            &sessions_dir,
+            &workspace_id,
+            &working_dir,
+            questions,
+            &cancel_token,
+        )
+        .await;
+
+        let agent = match builder.tools(tools).build() {
             Ok(agent) => agent,
             Err(e) => {
                 let _ = tx
@@ -1637,6 +1985,19 @@ fn spawn_agent(run: AgentRun) {
             }
         };
 
+        let mut attempt =
+            match history::Attempt::start(&sessions_dir, &session_id, &prompt, attempt_id) {
+                Ok(attempt) => attempt,
+                Err(error) => {
+                    let _ = tx
+                        .send(AppEvent::AgentError {
+                            run_id,
+                            message: error.to_string(),
+                        })
+                        .await;
+                    return;
+                }
+            };
         let agent = std::sync::Arc::new(agent);
         let mut stream = agent.run_stream(&prompt);
 
@@ -1655,24 +2016,39 @@ fn spawn_agent(run: AgentRun) {
                                 .await
                                 .is_err()
                             {
-                                return;
+                                cancel_token.cancel();
                             }
                         }
-                        Some(cersei::AgentEvent::ToolStart { name, input, .. }) => {
+                        Some(cersei::AgentEvent::ToolStart { name, input, id }) => {
+                            if let Err(error) = attempt.record(serde_json::json!({
+                                "type": "tool_request", "name": name, "arguments": input, "tool_use_id": id
+                            })) {
+                                acp::cancel_and_drain(&cancel_token, &mut stream).await;
+                                let _ = tx.send(AppEvent::AgentError { run_id, message: error.to_string() }).await;
+                                return;
+                            }
                             if tx
                                 .send(AppEvent::ToolStart { run_id, name, input })
                                 .await
                                 .is_err()
                             {
-                                return;
+                                cancel_token.cancel();
                             }
                         }
                         Some(cersei::AgentEvent::ToolEnd {
                             name,
                             result,
                             is_error,
+                            id,
                             ..
                         }) => {
+                            if let Err(error) = attempt.record(serde_json::json!({
+                                "type": "tool_result", "name": name, "output": result, "is_error": is_error, "tool_use_id": id
+                            })) {
+                                acp::cancel_and_drain(&cancel_token, &mut stream).await;
+                                let _ = tx.send(AppEvent::AgentError { run_id, message: error.to_string() }).await;
+                                return;
+                            }
                             if tx
                                 .send(AppEvent::ToolEnd {
                                     run_id,
@@ -1683,24 +2059,31 @@ fn spawn_agent(run: AgentRun) {
                                 .await
                                 .is_err()
                             {
-                                return;
+                                cancel_token.cancel();
                             }
                         }
                         Some(cersei::AgentEvent::Error(message)) => {
-                            if message.to_lowercase().contains("cancelled") {
-                                let _ = tx.send(AppEvent::AgentDone { run_id }).await;
+                            if cancel_token.is_cancelled() {
+                                let _ = attempt.finish("cancelled");
+                                let _ = tx.send(AppEvent::AgentDone { run_id, revision: None }).await;
                             } else {
                                 let _ = tx.send(AppEvent::AgentError { run_id, message }).await;
                             }
                             return;
                         }
                         Some(cersei::AgentEvent::Complete(_)) => {
-                            let _ = tx.send(AppEvent::AgentDone { run_id }).await;
+                            attempt.record_completion();
+                            let event = match history::revision(&sessions_dir, &session_id) {
+                                Ok(revision) => AppEvent::AgentDone { run_id, revision: Some(revision) },
+                                Err(error) => AppEvent::AgentError { run_id, message: error.to_string() },
+                            };
+                            let _ = tx.send(event).await;
                             return;
                         }
                         None => {
                             let event = if cancel_token.is_cancelled() {
-                                AppEvent::AgentDone { run_id }
+                                let _ = attempt.finish("cancelled");
+                                AppEvent::AgentDone { run_id, revision: None }
                             } else {
                                 AppEvent::AgentError { run_id, message: "Agent stream ended without completion".into() }
                             };
@@ -1746,6 +2129,8 @@ mod tests {
             active_run: None,
             next_run_id: 1,
             session_id: "test-session".to_string(),
+            selected_revision: None,
+            session_title: None,
             workspace_id: "general".into(),
             skills,
             project_root: PathBuf::from("."),
@@ -1756,6 +2141,659 @@ mod tests {
             questions: None,
             pending_question: None,
         }
+    }
+
+    fn fake_model_context(
+        model: &str,
+        system: &str,
+        endpoint: Option<&str>,
+    ) -> memory::ModelContext {
+        memory::ModelContext {
+            model: model.into(),
+            system_prompt: system.into(),
+            endpoint: endpoint.map(str::to_string),
+        }
+    }
+
+    struct FakeProvider {
+        requests: std::sync::Arc<std::sync::Mutex<Vec<cersei::provider::CompletionRequest>>>,
+        responses: std::sync::Mutex<std::collections::VecDeque<FakeReply>>,
+        limit: u64,
+    }
+
+    enum FakeReply {
+        Text(&'static str),
+        FinalAfterTool(&'static str),
+        InterruptedSummary(bool),
+        Read(PathBuf),
+    }
+
+    impl FakeProvider {
+        fn scripted(
+            limit: u64,
+            replies: Vec<FakeReply>,
+        ) -> (
+            Box<Self>,
+            std::sync::Arc<std::sync::Mutex<Vec<cersei::provider::CompletionRequest>>>,
+        ) {
+            let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            (
+                Box::new(Self {
+                    requests: requests.clone(),
+                    responses: std::sync::Mutex::new(replies.into()),
+                    limit,
+                }),
+                requests,
+            )
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cersei::provider::Provider for FakeProvider {
+        fn name(&self) -> &str {
+            "fake"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            self.limit
+        }
+
+        fn capabilities(&self, _: &str) -> cersei::provider::ProviderCapabilities {
+            cersei::provider::ProviderCapabilities {
+                streaming: true,
+                tool_use: true,
+                ..Default::default()
+            }
+        }
+
+        async fn complete(
+            &self,
+            request: cersei::provider::CompletionRequest,
+        ) -> cersei::types::Result<cersei::provider::CompletionStream> {
+            use cersei::types::{StopReason, StreamEvent::*};
+            self.requests.lock().unwrap().push(request);
+            let reply = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected completion");
+            let (sender, receiver) = mpsc::channel(8);
+            if let FakeReply::InterruptedSummary(error) = reply {
+                sender
+                    .try_send(ContentBlockStart {
+                        index: 0,
+                        block_type: "text".into(),
+                        id: None,
+                        name: None,
+                    })
+                    .unwrap();
+                sender
+                    .try_send(TextDelta {
+                        index: 0,
+                        text: "partial summary".into(),
+                    })
+                    .unwrap();
+                if error {
+                    sender
+                        .try_send(Error {
+                            message: "synthetic stream failure".into(),
+                        })
+                        .unwrap();
+                }
+                return Ok(cersei::provider::CompletionStream::new(receiver));
+            }
+            let (block_type, id, name, delta, stop_reason) = match reply {
+                FakeReply::InterruptedSummary(_) => unreachable!(),
+                FakeReply::Text(text) | FakeReply::FinalAfterTool(text) => (
+                    "text",
+                    None,
+                    None,
+                    TextDelta {
+                        index: 0,
+                        text: text.into(),
+                    },
+                    if matches!(reply, FakeReply::FinalAfterTool(_)) {
+                        StopReason::StopSequence
+                    } else {
+                        StopReason::EndTurn
+                    },
+                ),
+                FakeReply::Read(path) => (
+                    "tool_use",
+                    Some("read-1".into()),
+                    Some("Read".into()),
+                    InputJsonDelta {
+                        index: 0,
+                        partial_json: serde_json::json!({"file_path": path}).to_string(),
+                    },
+                    StopReason::ToolUse,
+                ),
+            };
+            for event in [
+                MessageStart {
+                    id: "fake-response".into(),
+                    model: "test-model".into(),
+                },
+                ContentBlockStart {
+                    index: 0,
+                    block_type: block_type.into(),
+                    id,
+                    name,
+                },
+                delta,
+                ContentBlockStop { index: 0 },
+                MessageDelta {
+                    stop_reason: Some(stop_reason),
+                    usage: None,
+                },
+                MessageStop,
+            ] {
+                sender.try_send(event).unwrap();
+            }
+            Ok(cersei::provider::CompletionStream::new(receiver))
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_acp_tui_restart_preserves_context_when_compacting_and_keeps_tool_records() {
+        use cersei::memory::Memory as _;
+        use cersei::types::Message;
+        let root = std::env::temp_dir().join(format!("alfred-restart-{}", uuid::Uuid::new_v4()));
+        let sessions = root.join("sessions");
+        let runtime = root.join("runtime");
+        let cwd = root.join("tools");
+        let other_cwd = root.join("other");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&other_cwd).unwrap();
+        let note = cwd.join("fixture.txt");
+        std::fs::write(&note, "tool output from a synthetic file").unwrap();
+
+        let id = history::unique_session_id(&sessions).unwrap();
+        let resolved =
+            history::prepare_turn(&sessions, &runtime, &id, "general", Some(&cwd), &other_cwd)
+                .unwrap();
+        let (provider, acp_requests) = FakeProvider::scripted(
+            10_000,
+            vec![
+                FakeReply::Read(PathBuf::from("fixture.txt")),
+                FakeReply::FinalAfterTool("first ACP answer"),
+            ],
+        );
+        assert!(matches!(
+            acp::run_fake_acp_turn(
+                &root,
+                resolved.clone(),
+                &id,
+                "first ACP prompt",
+                &[],
+                provider
+            )
+            .await,
+            acp::RunOutcome::Completed(_)
+        ));
+        assert_eq!(acp_requests.lock().unwrap().len(), 2);
+
+        let graph = root.join("graph.db");
+        let memory = memory::AlfredMemory::open(&graph, &sessions).unwrap();
+        let mut full = memory.load(&id).await.unwrap();
+        let structured = serde_json::to_value(&full).unwrap();
+        assert_eq!(structured[1]["content"][0]["id"], "read-1");
+        assert_eq!(structured[1]["metadata"]["stop_reason"], "tool_use");
+        assert_eq!(structured[2]["content"][0]["tool_use_id"], "read-1");
+        assert!(structured[2]["content"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic file"));
+
+        let mut app = test_app(Vec::new());
+        let previous = app.session_id.clone();
+        app.project_root = other_cwd.clone();
+        assert!(handle_history_submit_in(&mut app, &format!("/resume {id}"), &sessions).await);
+        assert_eq!(app.session_id, previous);
+        app.project_root = cwd.clone();
+        assert!(handle_history_submit_in(&mut app, &format!("/resume {id}"), &sessions).await);
+        assert_eq!(app.session_id, id);
+        assert!(app
+            .messages
+            .iter()
+            .any(|message| message.content.contains("synthetic file")));
+        let resumed_cwd = history::prepare_turn(
+            &sessions,
+            &runtime,
+            &app.session_id,
+            "general",
+            None,
+            &other_cwd,
+        )
+        .unwrap();
+        assert_eq!(resumed_cwd, resolved);
+        let (provider, tui_requests) =
+            FakeProvider::scripted(10_000, vec![FakeReply::Text("TUI answer")]);
+        let agent = memory
+            .prepare_agent(
+                cersei::Agent::builder().working_dir(&resumed_cwd),
+                &app.session_id,
+                provider,
+                fake_model_context("test-model", "test system prompt", None),
+                vec![],
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut stream = std::sync::Arc::new(agent).run_stream("TUI follow-up");
+        while let Some(event) = stream.next().await {
+            if let cersei::AgentEvent::Error(message) = event {
+                panic!("{message}");
+            }
+        }
+        let tui_context = serde_json::to_value(&tui_requests.lock().unwrap()[0].messages).unwrap();
+        assert_eq!(tui_context[1], structured[1]);
+        assert_eq!(tui_context[2], structured[2]);
+        assert_eq!(tui_context[4]["content"], "TUI follow-up");
+
+        // Add committed older and recent exchanges to force the next provider to compact.
+        let memory = memory::AlfredMemory::open(&graph, &sessions).unwrap();
+        full = memory.load(&id).await.unwrap();
+        full.extend([
+            Message::user("older detail ".repeat(150)),
+            Message::assistant("older reply"),
+        ]);
+        for index in 0..6 {
+            full.extend([
+                Message::user(format!("recent prompt {index}")),
+                Message::assistant(format!("recent reply {index}")),
+            ]);
+        }
+        memory.store(&id, &full).await.unwrap();
+        drop(memory);
+        let history_path = sessions.join(format!("{id}.jsonl"));
+        let original = std::fs::read(&history_path).unwrap();
+
+        for error in [true, false] {
+            let interrupted = history::command(&sessions, &["fork".into(), id.clone()])
+                .await
+                .unwrap();
+            let interrupted_id = interrupted["id"].as_str().unwrap();
+            let (provider, requests) = FakeProvider::scripted(
+                200,
+                vec![
+                    FakeReply::InterruptedSummary(error),
+                    FakeReply::Text("full-context reply"),
+                ],
+            );
+            acp::run_fake_acp_turn(
+                &root,
+                resolved.clone(),
+                interrupted_id,
+                "after failed summary",
+                &[],
+                provider,
+            )
+            .await;
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(
+                serde_json::to_value(&requests[1].messages[..full.len()]).unwrap(),
+                serde_json::to_value(&full).unwrap()
+            );
+            assert!(!sessions
+                .join(format!("{interrupted_id}.context.json"))
+                .exists());
+            assert!(
+                std::fs::read(sessions.join(format!("{interrupted_id}.jsonl")))
+                    .unwrap()
+                    .starts_with(&original)
+            );
+        }
+
+        let (provider, compact_requests) = FakeProvider::scripted(
+            200,
+            vec![
+                FakeReply::Text("summary of the older exchanges"),
+                FakeReply::Text("resumed ACP answer"),
+            ],
+        );
+        acp::run_fake_acp_turn(
+            &root,
+            resolved.clone(),
+            &id,
+            "ACP after compaction",
+            &[],
+            provider,
+        )
+        .await;
+        {
+            let requests = compact_requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].messages[0]
+                .get_all_text()
+                .contains("first ACP prompt"));
+            assert!(requests[0].messages[0]
+                .get_all_text()
+                .contains("tool output from a synthetic file"));
+            let resumed = &requests[1].messages;
+            assert!(resumed[0]
+                .get_all_text()
+                .contains("summary of the older exchanges"));
+            assert!(resumed
+                .iter()
+                .any(|message| message.get_all_text() == "recent reply 5"));
+            assert_eq!(
+                resumed.last().unwrap().get_all_text(),
+                "ACP after compaction"
+            );
+        }
+        assert!(std::fs::read(&history_path).unwrap().starts_with(&original));
+        assert!(sessions.join(format!("{id}.context.json")).exists());
+
+        // A fresh ACP turn must read the same checkpoint and the intervening turn.
+        let fork = history::command(&sessions, &["fork".into(), id.clone()])
+            .await
+            .unwrap();
+        let fork_id = fork["id"].as_str().unwrap();
+        for (model, system, endpoint) in [
+            ("other-model", "test system prompt", None),
+            ("test-model", "other prompt", None),
+            (
+                "test-model",
+                "test system prompt",
+                Some("https://example.invalid"),
+            ),
+        ] {
+            let (provider, requests) = FakeProvider::scripted(10_000, vec![]);
+            let result = memory::AlfredMemory::open(&graph, &sessions)
+                .unwrap()
+                .prepare_agent(
+                    cersei::Agent::builder(),
+                    fork_id,
+                    provider,
+                    fake_model_context(model, system, endpoint),
+                    vec![],
+                    &CancellationToken::new(),
+                )
+                .await;
+            assert!(result.err().unwrap().to_string().contains("differs"));
+            assert!(requests.lock().unwrap().is_empty());
+        }
+        let (provider, tui_restart_requests) =
+            FakeProvider::scripted(10_000, vec![FakeReply::Text("last reply")]);
+        let token = CancellationToken::new();
+        let tools = acp::conversation_tools(
+            &Config::default(),
+            &sessions,
+            "general",
+            &resolved,
+            clarification::Clarifications::new(|_| {}),
+            &token,
+        )
+        .await;
+        let image = acp::AcpImage {
+            media_type: "image/png".into(),
+            data: "aW1hZ2U=".into(),
+        };
+        let tui_agent = memory::AlfredMemory::open(&graph, &sessions)
+            .unwrap()
+            .prepare_agent(
+                cersei::Agent::builder()
+                    .tools(tools)
+                    .working_dir(&resolved)
+                    .cancel_token(token.clone()),
+                fork_id,
+                provider,
+                fake_model_context("test-model", "test system prompt", None),
+                vec![cersei::types::ContentBlock::image_base64(
+                    image.media_type.clone(),
+                    image.data.clone(),
+                )],
+                &token,
+            )
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut stream = std::sync::Arc::new(tui_agent).run_stream("last prompt");
+        while let Some(event) = stream.next().await {
+            if let cersei::AgentEvent::Error(message) = event {
+                panic!("{message}");
+            }
+        }
+        let (provider, restart_requests) =
+            FakeProvider::scripted(10_000, vec![FakeReply::Text("last reply")]);
+        assert!(matches!(
+            acp::run_fake_acp_turn(&root, resolved, &id, "last prompt", &[image], provider).await,
+            acp::RunOutcome::Completed(_)
+        ));
+        {
+            let requests = restart_requests.lock().unwrap();
+            let tui = tui_restart_requests.lock().unwrap();
+            let (acp, tui) = (&requests[0], &tui[0]);
+            assert_eq!(acp.model, tui.model);
+            assert_eq!(acp.system, tui.system);
+            assert_eq!(acp.system.as_deref(), Some("test system prompt"));
+            assert_eq!(acp.max_tokens, tui.max_tokens);
+            assert_eq!(acp.temperature, tui.temperature);
+            assert_eq!(acp.stop_sequences, tui.stop_sequences);
+            assert_eq!(format!("{:?}", acp.options), format!("{:?}", tui.options));
+            assert_eq!(
+                serde_json::to_value(&acp.messages).unwrap(),
+                serde_json::to_value(&tui.messages).unwrap()
+            );
+            let tool_schemas = |request: &cersei::provider::CompletionRequest| {
+                request
+                    .tools
+                    .iter()
+                    .map(|tool| serde_json::json!([tool.name, tool.description, tool.input_schema]))
+                    .collect::<Vec<_>>()
+            };
+            assert!(!acp.tools.is_empty());
+            assert_eq!(tool_schemas(acp), tool_schemas(tui));
+            let resumed = &requests[0].messages;
+            assert!(resumed[0]
+                .get_all_text()
+                .contains("summary of the older exchanges"));
+            assert!(resumed
+                .iter()
+                .any(|message| message.get_all_text() == "resumed ACP answer"));
+            assert_eq!(resumed.last().unwrap().get_all_text(), "last prompt");
+            assert_eq!(
+                serde_json::to_value(&resumed[resumed.len() - 2]).unwrap()["content"][0]["source"]
+                    ["data"],
+                "aW1hZ2U="
+            );
+        }
+        let shown = history::command(&sessions, &["show".into(), id.clone()])
+            .await
+            .unwrap();
+        assert_eq!(shown["messages"][1], structured[1]);
+        assert_eq!(shown["messages"][2], structured[2]);
+        let tools: Vec<_> = shown["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["tool_use_id"] == "read-1")
+            .collect();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["turn_id"], tools[1]["turn_id"]);
+        assert!(std::fs::read(&history_path).unwrap().starts_with(&original));
+        assert_eq!(
+            shown["messages"].as_array().unwrap().last().unwrap()["content"][0]["text"],
+            "last reply"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn retry_first_failed_acp_turn_without_replaying_display_history() {
+        let root = std::env::temp_dir().join(format!("alfred-retry-{}", uuid::Uuid::new_v4()));
+        let sessions = root.join("sessions");
+        let runtime = root.join("runtime");
+        let cwd = root.join("tools");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let id = history::unique_session_id(&sessions).unwrap();
+        let resolved =
+            history::prepare_turn(&sessions, &runtime, &id, "general", None, &cwd).unwrap();
+        std::fs::write(cwd.join("fixture.txt"), "synthetic retained tool result").unwrap();
+        let (provider, failed_requests) = FakeProvider::scripted(
+            10_000,
+            vec![
+                FakeReply::Read(PathBuf::from("fixture.txt")),
+                FakeReply::InterruptedSummary(false),
+            ],
+        );
+        assert_eq!(
+            acp::run_fake_acp_turn(&root, resolved.clone(), &id, "first attempt", &[], provider)
+                .await,
+            acp::RunOutcome::Failed,
+        );
+        assert_eq!(failed_requests.lock().unwrap().len(), 2);
+        assert!(!sessions.join(format!("{id}.jsonl")).exists());
+        let listed = history::command(&sessions, &["list".into()]).await.unwrap();
+        assert_eq!(listed[0]["id"], id);
+        let shown = history::command(&sessions, &["show".into(), id.clone()])
+            .await
+            .unwrap();
+        assert_eq!(shown["messages"], serde_json::json!([]));
+        assert_eq!(shown["attempts"][0]["status"], "failed");
+        assert_eq!(shown["attempts"][0]["events"][0]["tool_use_id"], "read-1");
+        assert_eq!(shown["attempts"][0]["events"][1]["tool_use_id"], "read-1");
+        assert!(shown["attempts"][0]["events"][1]["output"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic retained tool result"));
+        let sidecars = runtime.join(&id);
+        std::fs::create_dir_all(&sidecars).unwrap();
+        let raw = "{\"role\":\"user\",\"content\":\"first attempt\"}\n";
+        std::fs::write(sidecars.join("messages.ndjson"), raw).unwrap();
+        assert_eq!(
+            history::prepare_turn(&sessions, &runtime, &id, "general", None, &cwd).unwrap(),
+            resolved
+        );
+        let (provider, requests) =
+            FakeProvider::scripted(10_000, vec![FakeReply::Text("recovered")]);
+        assert!(matches!(
+            acp::run_fake_acp_turn(&root, resolved, &id, "retry prompt", &[], provider).await,
+            acp::RunOutcome::Completed(_)
+        ));
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests[0].messages.len(), 1);
+            assert_eq!(requests[0].messages[0].get_all_text(), "retry prompt");
+        }
+        assert_eq!(
+            std::fs::read_to_string(sidecars.join("messages.ndjson")).unwrap(),
+            raw
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_tool_events_are_rendered_in_order() {
+        let mut app = test_app(vec![]);
+        app.messages.clear();
+        app.push_history_tools(&serde_json::json!([
+            {"type": "tool_request", "name": "Read", "arguments": {"file_path": "fixture"}},
+            {"type": "delta", "content": "already in transcript"},
+            {"type": "tool_result", "name": "Read", "output": "fixture result"}
+        ]));
+        assert_eq!(app.messages.len(), 2);
+        assert!(matches!(app.messages[0].role, Role::Tool));
+        assert!(app.messages[0].content.contains("fixture"));
+        assert!(matches!(app.messages[1].role, Role::Tool));
+        assert!(app.messages[1].content.contains("fixture result"));
+    }
+
+    #[tokio::test]
+    async fn checkpoint_rejects_replaced_prefix_at_same_message_count() {
+        use cersei::memory::Memory as _;
+        let root = std::env::temp_dir().join(format!("alfred-prefix-{}", uuid::Uuid::new_v4()));
+        let sessions = root.join("sessions");
+        let graph = root.join("graph.db");
+        let memory = memory::AlfredMemory::open(&graph, &sessions).unwrap();
+        let original = [cersei::types::Message::user("original")];
+        memory.store("chat", &original).await.unwrap();
+        history::verify_model_context(
+            &sessions,
+            "chat",
+            ("fake", None),
+            "test-model",
+            "test system prompt",
+            false,
+        )
+        .unwrap();
+        std::fs::write(
+            sessions.join("chat.context.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "covered_messages": 1,
+                "summary": "fixture summary",
+                "prefix_digest": history::messages_digest(&original).unwrap(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        // Establish a valid new journal digest, isolating the checkpoint check.
+        memory
+            .store("chat", &[cersei::types::Message::user("modified")])
+            .await
+            .unwrap();
+        let (provider, requests) = FakeProvider::scripted(10_000, vec![]);
+        let error = memory
+            .prepare_agent(
+                cersei::Agent::builder(),
+                "chat",
+                provider,
+                fake_model_context("test-model", "test system prompt", None),
+                vec![],
+                &CancellationToken::new(),
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("transcript prefix"), "{error}");
+        assert!(requests.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pre_upgrade_checkpoint_with_unknown_provenance_fails_closed() {
+        use cersei::memory::Memory as _;
+        let root = std::env::temp_dir().join(format!("alfred-checkpoint-{}", uuid::Uuid::new_v4()));
+        let sessions = root.join("sessions");
+        let graph = root.join("graph.db");
+        let memory = memory::AlfredMemory::open(&graph, &sessions).unwrap();
+        memory
+            .store("old", &[cersei::types::Message::user("original")])
+            .await
+            .unwrap();
+        let checkpoint = sessions.join("old.context.json");
+        let raw = r#"{"covered_messages":1,"summary":"unverifiable old summary"}"#;
+        std::fs::write(&checkpoint, raw).unwrap();
+        let transcript = std::fs::read(sessions.join("old.jsonl")).unwrap();
+        let (provider, requests) = FakeProvider::scripted(10_000, vec![]);
+        let result = memory
+            .prepare_agent(
+                cersei::Agent::builder(),
+                "old",
+                provider,
+                fake_model_context("test-model", "test system prompt", None),
+                vec![],
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("no verifiable model context"));
+        assert!(requests.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(checkpoint).unwrap(), raw);
+        assert_eq!(
+            std::fs::read(sessions.join("old.jsonl")).unwrap(),
+            transcript
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1855,16 +2893,25 @@ mod tests {
         assert!(app.messages.last().unwrap().content.contains("cancelled"));
     }
 
-    #[tokio::test]
-    async fn new_command_keeps_only_the_system_prompt() {
+    #[test]
+    fn new_conversation_preserves_previous_selection_if_reservation_fails() {
         let mut app = test_app(vec![skill("debug", "Debug")]);
-        app.push_user("/debug something".to_string());
-        let (tx, _rx) = mpsc::channel(4);
-
-        let handled = handle_chat_submit(&mut app, "/new", &tx);
-        assert_eq!(handled, Some(false));
-        assert_eq!(app.messages.len(), 2);
+        app.push_user("previous message".into());
+        let previous = app.session_id.clone();
+        let root = std::env::temp_dir().join(format!("alfred-new-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&root, "").unwrap();
+        app.clear_conversation_in(&root);
+        assert_eq!(app.session_id, previous);
+        assert!(app
+            .messages
+            .iter()
+            .any(|message| message.content == "previous message"));
+        std::fs::remove_file(&root).unwrap();
+        app.clear_conversation_in(&root);
+        assert_ne!(app.session_id, previous);
+        assert_eq!(app.messages.len(), 1);
         assert!(matches!(app.messages[0].role, Role::System));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
@@ -1876,5 +2923,146 @@ mod tests {
         assert_eq!(handled, Some(false));
         assert!(app.active_run.is_none());
         assert!(app.messages[1].content.contains("Unknown command"));
+    }
+
+    #[tokio::test]
+    async fn tui_resume_preserves_tool_metadata_rename_delete_restore_and_restart_context() {
+        use cersei::memory::Memory as _;
+        let root = std::env::temp_dir().join(format!("alfred-tui-hist-{}", uuid::Uuid::new_v4()));
+        let sessions = root.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+
+        let original_messages = vec![
+            cersei::types::Message::user("Read README.md"),
+            cersei::types::Message::assistant_blocks(vec![
+                cersei::types::ContentBlock::Text {
+                    text: "Reading file.".into(),
+                },
+                cersei::types::ContentBlock::ToolUse {
+                    id: "tu_42".into(),
+                    name: "Read".into(),
+                    input: serde_json::json!({"path": "README.md"}),
+                },
+            ]),
+            cersei::types::Message::user_blocks(vec![cersei::types::ContentBlock::ToolResult {
+                tool_use_id: "tu_42".into(),
+                content: cersei::types::ToolResultContent::Text("# Alfred".into()),
+                is_error: Some(false),
+            }]),
+            cersei::types::Message::assistant("README describes Alfred."),
+        ];
+        let memory =
+            memory::AlfredMemory::open_scoped(&root.join("graph.db"), &sessions, "general")
+                .unwrap();
+        memory
+            .store("shared-conv-1", &original_messages)
+            .await
+            .unwrap();
+        let saved_bytes = std::fs::read(sessions.join("shared-conv-1.jsonl")).unwrap();
+
+        // Simulate fresh TUI restart: browse, resume, verify tool metadata & prompt recall.
+        let mut app = test_app(Vec::new());
+        assert!(handle_history_submit_in(&mut app, "/chats", &sessions).await);
+        assert!(app
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .contains("shared-conv-1"));
+
+        let previous = app.session_id.clone();
+        app.project_root = root.clone();
+        assert!(handle_history_submit_in(&mut app, "/resume shared-conv-1", &sessions).await);
+        assert_eq!(app.session_id, previous);
+        assert!(
+            handle_history_submit_in(&mut app, "/resume shared-conv-1 --cwd .", &sessions).await
+        );
+        assert_eq!(app.session_id, "shared-conv-1");
+        assert_eq!(app.session_title.as_deref(), Some("Read README.md"));
+        assert_eq!(app.history, vec!["Read README.md".to_string()]);
+        assert!(app
+            .messages
+            .iter()
+            .any(|m| matches!(m.role, Role::Tool) && m.content.contains("🔧 Read")));
+        assert!(app
+            .messages
+            .iter()
+            .any(|m| matches!(m.role, Role::Tool) && m.content.contains("✅ Read")));
+        assert!(app
+            .messages
+            .iter()
+            .any(|m| matches!(m.role, Role::Assistant) && m.content == "README describes Alfred."));
+
+        // Rename updates both in-memory title and backend metadata without altering .jsonl.
+        assert!(handle_history_submit_in(&mut app, "/rename README Walkthrough", &sessions).await);
+        assert_eq!(app.session_title.as_deref(), Some("README Walkthrough"));
+        assert_eq!(
+            std::fs::read(sessions.join("shared-conv-1.jsonl")).unwrap(),
+            saved_bytes
+        );
+
+        // Failed navigations preserve prior selection, title, workspace, and history!
+        std::fs::write(sessions.join("broken.jsonl"), "{corrupt\n").unwrap();
+        for bad_cmd in [
+            "/resume",
+            "/resume does-not-exist",
+            "/resume ../escape",
+            "/resume broken",
+            "/workspace nonexistent",
+        ] {
+            assert!(handle_history_submit_in(&mut app, bad_cmd, &sessions).await);
+            assert_eq!(app.session_id, "shared-conv-1");
+            assert_eq!(app.session_title.as_deref(), Some("README Walkthrough"));
+            assert_eq!(app.workspace_id, "general");
+            assert_eq!(app.history, vec!["Read README.md".to_string()]);
+        }
+
+        // New Chat allocates a fresh identity and never overwrites saved history.
+        let prev_id = app.session_id.clone();
+        app.clear_conversation_in(&sessions);
+        assert_ne!(app.session_id, prev_id);
+        assert!(app.session_title.is_none());
+        assert!(app.history.is_empty());
+        assert_eq!(
+            std::fs::read(sessions.join("shared-conv-1.jsonl")).unwrap(),
+            saved_bytes
+        );
+
+        // Recoverable deletion by ID, browse deleted, block resume while deleted, then restore and resume.
+        assert!(handle_history_submit_in(&mut app, "/delete shared-conv-1", &sessions).await);
+        let delete_notice = app.messages.last().unwrap().content.clone();
+        assert!(delete_notice.contains("/restore shared-conv-1"));
+        assert!(!delete_notice.contains("\"shared-conv-1\""));
+
+        assert!(handle_history_submit_in(&mut app, "/chats deleted", &sessions).await);
+        assert!(app
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .contains("shared-conv-1 [deleted]"));
+
+        let pre_failed_id = app.session_id.clone();
+        assert!(handle_history_submit_in(&mut app, "/resume shared-conv-1", &sessions).await);
+        assert_eq!(app.session_id, pre_failed_id);
+
+        assert!(handle_history_submit_in(&mut app, "/restore shared-conv-1", &sessions).await);
+        assert!(handle_history_submit_in(&mut app, "/resume shared-conv-1", &sessions).await);
+        assert_eq!(app.session_id, "shared-conv-1");
+        assert_eq!(app.session_title.as_deref(), Some("README Walkthrough"));
+
+        // Fresh AlfredMemory (after restart) loads the exact same model context.
+        let restarted_memory =
+            memory::AlfredMemory::open_scoped(&root.join("graph.db"), &sessions, "general")
+                .unwrap();
+        let reloaded = restarted_memory.load("shared-conv-1").await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&reloaded).unwrap(),
+            serde_json::to_value(&original_messages).unwrap()
+        );
+
+        drop(memory);
+        drop(restarted_memory);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

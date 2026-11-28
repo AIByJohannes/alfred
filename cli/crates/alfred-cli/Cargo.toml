@@ -7,6 +7,10 @@ license.workspace = true
 [dependencies]
 base64 = "0.22"
 cersei.workspace = true
+cersei-agent = { git = "https://github.com/pacifio/cersei" }
+dunce.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
 cersei-memory.workspace = true
 grafeo = { version = "0.5", features = ["lpg"] }
 async-trait.workspace = true
@@ -14,10 +18,12 @@ anyhow.workspace = true
 crossterm.workspace = true
 ratatui.workspace = true
 ratatui-core = "0.1"
+rustix = { version = "1", features = ["fs"] }
 uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+sha2 = "0.10"
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
@@ -26,6 +32,7 @@ alfred-core = { path = "../alfred-core" }
 alfred-tools = { path = "../alfred-tools" }
 tui-markdown = "0.3.7"
 unicode-width = "0.2"
+url = "2"
 
 [[bin]]
 name = "alfred"

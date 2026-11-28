@@ -102,6 +102,7 @@ def test_session_timestamp_is_human_readable():
     from app.app import _format_session_timestamp
 
     assert _format_session_timestamp("20260710T185819Z") == "10 Jul 2026, 18:58 UTC"
+    assert _format_session_timestamp("2026-11-28T02:15:09.123456789Z") == "28 Nov 2026, 02:15 UTC"
     assert _format_session_timestamp("unknown") == "unknown"
 
 
@@ -223,19 +224,24 @@ def test_gradio_app_constructs():
     assert demo is not None
 
 
-def test_workspaces_filter_and_remember_session_membership(tmp_path, monkeypatch):
-    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
-    from app.app import _add_session_to_workspace, _create_workspace, get_sessions
+def test_workspaces_filter_and_remember_legacy_membership(tmp_path, monkeypatch):
+    from app.app import _read_workspaces, get_sessions
 
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
     session_dir = tmp_path / "sessions" / "session-a"
     session_dir.mkdir(parents=True)
     (session_dir / "request.json").write_text(json.dumps({"prompt": "Workspace test"}))
+    (tmp_path / "workspaces.json").write_text(
+        json.dumps(
+            {
+                "general": {"name": "General", "sessions": []},
+                "research": {"name": "Research", "sessions": ["session-a"]},
+            }
+        )
+    )
 
-    workspace_update = _create_workspace("Research")
-    workspace_id = workspace_update["value"]
-    _add_session_to_workspace(workspace_id, "session-a")
-
-    assert [session["id"] for session in get_sessions(workspace_id)] == ["session-a"]
+    assert "research" in _read_workspaces()
+    assert [session["id"] for session in get_sessions("research")] == ["session-a"]
     assert get_sessions("general") == []
 
 

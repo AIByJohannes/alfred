@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import json
 import os
 import shlex
 import signal
+import stat
 import subprocess
 import sys
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from models import (
     FS_AGENT_BACKEND_ALFRED,
@@ -21,6 +24,7 @@ from models import (
 )
 
 DEFAULT_RUNTIME_ROOT = ".alfred-runtime"
+SHARED_HISTORY_ACP_VERSION = "4"
 
 _active_runs: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
 
@@ -68,14 +72,23 @@ def get_runtime_root() -> Path:
     root = Path(configured)
     if not root.is_absolute():
         root = get_repo_root() / root
-    root.mkdir(parents=True, exist_ok=True)
+    with _directory_fd(root, create=True):
+        pass
     return root
 
 
 def get_sessions_root() -> Path:
     root = get_runtime_root() / "sessions"
-    root.mkdir(parents=True, exist_ok=True)
+    with _directory_fd(root, create=True):
+        pass
     return root
+
+
+def get_model_sessions_root() -> Path:
+    configured = os.getenv("ALFRED_SESSIONS_ROOT")
+    if configured:
+        return Path(configured).absolute()
+    return Path.home() / ".config" / "alfred" / "sessions"
 
 
 def timestamp() -> str:
@@ -83,7 +96,36 @@ def timestamp() -> str:
 
 
 def ensure_session(session_id: str | None = None) -> tuple[str, Path]:
-    session_id = session_id or f"{timestamp()}-{uuid4().hex[:8]}"
+    if session_id is None:
+        runtime_root = get_sessions_root()
+        model_root = get_model_sessions_root()
+        with _directory_fd(model_root, create=True):
+            pass
+        while True:
+            candidate = f"{timestamp()}-{uuid4().hex}"
+            if any(
+                os.path.lexists(path)
+                for path in (
+                    runtime_root / candidate,
+                    model_root / f"{candidate}.jsonl",
+                    model_root / f"{candidate}.meta.json",
+                    model_root / f"{candidate}.events.ndjson",
+                    model_root / f"{candidate}.commit.json",
+                    model_root / f"{candidate}.context.json",
+                )
+            ):
+                continue
+            try:
+                with _directory_fd(model_root) as directory:
+                    os.close(
+                        _regular_fd(
+                            directory, f"{candidate}.reserved", os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                        )
+                    )
+            except FileExistsError:
+                continue
+            session_id = candidate
+            break
     if (
         not session_id
         or len(session_id) > 128
@@ -91,18 +133,110 @@ def ensure_session(session_id: str | None = None) -> tuple[str, Path]:
     ):
         raise ValueError("Invalid session identity")
     session_dir = get_sessions_root() / session_id
-    session_dir.mkdir(parents=True, exist_ok=True)
-    (session_dir / "artifacts").mkdir(parents=True, exist_ok=True)
+    with _directory_fd(session_dir / "artifacts", create=True):
+        pass
     return session_id, session_dir
 
 
+def is_legacy_session(session_id: str) -> bool:
+    directory = get_sessions_root() / session_id
+    if not any(
+        (directory / name).is_file()
+        for name in ("request.json", "messages.ndjson", "events.ndjson")
+    ):
+        return False
+    model_root = get_model_sessions_root()
+    if (model_root / f"{session_id}.reserved").is_file() or os.path.lexists(
+        model_root / f"{session_id}.commit.json"
+    ):
+        return False
+    try:
+        metadata = json.loads(read_history_text(model_root / f"{session_id}.meta.json"))
+        if isinstance(metadata, dict) and metadata.get("shared") is True:
+            return False
+    except (FileNotFoundError, ValueError):
+        pass
+    transcript = model_root / f"{session_id}.jsonl"
+    try:
+        return transcript.stat().st_size == 0
+    except FileNotFoundError:
+        return True
+
+
+LEGACY_READ_ONLY = (
+    "Legacy Gradio conversation is read-only because its model context is unavailable. "
+    "Start a new conversation."
+)
+
+
+@contextmanager
+def _directory_fd(path: Path, *, create: bool = False) -> Generator[int]:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor or ".", flags)
+    try:
+        for part in path.parts[1:] if path.anchor else path.parts:
+            if part == "..":
+                raise ValueError("Parent traversal is invalid in history paths")
+            if create:
+                try:
+                    os.mkdir(part, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _regular_fd(directory: int, name: str, flags: int) -> int:
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise ValueError("History entry must be a regular file with one link")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def list_history_names(path: Path) -> list[str]:
+    with _directory_fd(path) as directory:
+        return os.listdir(directory)
+
+
+def read_history_bytes(path: Path) -> bytes:
+    with _directory_fd(path.parent) as directory:
+        with os.fdopen(_regular_fd(directory, path.name, os.O_RDONLY), "rb") as handle:
+            return handle.read()
+
+
+def read_history_text(path: Path) -> str:
+    return read_history_bytes(path).decode("utf-8")
+
+
 def write_json(path: Path, payload: Any) -> None:
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    with _directory_fd(path.parent, create=True) as directory:
+        temporary = f".{uuid4().hex}.tmp"
+        fd = _regular_fd(directory, temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2)
+            os.replace(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
 
 
 def append_jsonl(path: Path, payload: Any) -> None:
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload) + "\n")
+    with _directory_fd(path.parent) as directory:
+        fd = _regular_fd(directory, path.name, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload) + "\n")
 
 
 def get_messages_path(session_dir: Path) -> Path:
@@ -184,6 +318,11 @@ def cli_command(group: str, *arguments: str) -> Any:
             capture_output=True,
             text=True,
             timeout=10,
+            env={
+                **os.environ,
+                "ALFRED_RUNTIME_ROOT": str(get_runtime_root()),
+                "ALFRED_SESSIONS_ROOT": str(get_model_sessions_root()),
+            },
         )
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(
@@ -348,7 +487,7 @@ async def relay_subprocess(
                 artifact_path = session_dir / "artifacts" / "manifest.json"
                 existing = []
                 if artifact_path.exists():
-                    existing = json.loads(artifact_path.read_text(encoding="utf-8"))
+                    existing = json.loads(read_history_text(artifact_path))
                 existing.append(payload)
                 write_json(artifact_path, existing)
 
@@ -403,11 +542,26 @@ async def relay_acp_subprocess(
     session_dir: Path,
     request_payload: dict[str, Any],
     cwd: str | None = None,
+    require_shared_history: bool = False,
+    selected_revision: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Keep ACP stdin open for Stop and require a terminal event on every turn."""
     session_id = session_dir.name
     if session_id in _active_runs:
         yield event("error", session_id=session_id, message="This conversation is still running.")
+        return
+    try:
+        with _directory_fd(session_dir) as directory:
+            relay_lock = _regular_fd(directory, ".relay.lock", os.O_RDWR | os.O_CREAT)
+        try:
+            fcntl.flock(relay_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(relay_lock)
+            raise
+    except (OSError, ValueError) as error:
+        yield event(
+            "error", session_id=session_id, message=f"Cannot acquire conversation relay: {error}"
+        )
         return
     cancelled = asyncio.Event()
     _answers[session_id] = asyncio.Queue()
@@ -425,14 +579,28 @@ async def relay_acp_subprocess(
     failed = False
     cancel_sent = False
     stderr_lines: list[str] = []
+    accepted = False
+    turn_id = uuid4().hex
+    turn_events: list[dict[str, Any]] = []
 
     def persist(payload: dict[str, Any]) -> dict[str, Any]:
         payload.setdefault("session_id", session_id)
-        append_jsonl(events_path, payload)
+        if accepted:
+            turn_events.append(payload.copy())
+            append_jsonl(events_path, payload)
         return payload
 
     def finish(payload: dict[str, Any]) -> None:
+        if not accepted:
+            return
         payload.setdefault("session_id", session_id)
+        events = [*turn_events]
+        if not events or events[-1] != payload:
+            events.append(payload)
+        write_json(
+            session_dir / "turns" / f"{turn_id}.json",
+            {"request": request_payload, "result": payload, "events": events},
+        )
         write_json(result_path, payload)
         result = payload.get("result")
         status = "cancelled" if result == "cancelled" else "error" if failed else "done"
@@ -445,12 +613,14 @@ async def relay_acp_subprocess(
             )
 
     try:
-        write_json(session_dir / "request.json", request_payload)
-        if prompt:
-            append_message(session_dir, "user", prompt)
         process = await asyncio.create_subprocess_exec(
             *command,
-            cwd=cwd or str(get_repo_root()),
+            cwd=str(get_repo_root()),
+            env={
+                **os.environ,
+                "ALFRED_RUNTIME_ROOT": str(session_dir.parent.parent.absolute()),
+                "ALFRED_SESSIONS_ROOT": str(get_model_sessions_root()),
+            },
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -476,14 +646,18 @@ async def relay_acp_subprocess(
             {
                 "type": "session.start",
                 "session_id": session_id,
-                "cwd": cwd or str(get_repo_root()),
+                "cwd": str(Path(cwd).resolve()) if cwd else None,
                 "workspace_id": request_payload.get("workspace_id", "general"),
             }
         )
         prompt_message = {"type": "prompt.send", "prompt": prompt}
         if request_payload.get("images"):
             prompt_message["images"] = request_payload["images"]
-        await send(prompt_message)
+        resolved_cwd = None
+        handshake = None
+        prompt_sent = not require_shared_history
+        if prompt_sent:
+            await send(prompt_message)
         cancel_task = asyncio.create_task(cancelled.wait())
         answer_task = asyncio.create_task(_answers[session_id].get())
         while not terminal:
@@ -526,13 +700,68 @@ async def relay_acp_subprocess(
                 continue
             payload = parse_cli_event(line)
             kind = payload["type"]
+            if not prompt_sent and kind not in {"error", "state"}:
+                if (
+                    kind != "meta"
+                    or payload.get("version") != SHARED_HISTORY_ACP_VERSION
+                    or payload.get("session_id") != session_id
+                    or not isinstance(payload.get("revision"), str)
+                ):
+                    payload = event(
+                        "error", message="Rebuild the Alfred CLI for safe shared-history resume."
+                    )
+                    kind = "error"
+                else:
+                    resolved_cwd = payload.get("cwd")
+                    handshake = payload
+                    prompt_message["revision"] = (
+                        payload["revision"] if selected_revision is None else selected_revision
+                    )
+                    yield persist(payload)
+                    if cancelled.is_set():
+                        terminal = True
+                        yield persist(event("done", result="cancelled"))
+                        break
+                    await send(prompt_message)
+                    prompt_sent = True
+                    continue
+            if not accepted and (
+                kind == "turn_accepted"
+                if require_shared_history
+                else kind not in {"error", "state"}
+            ):
+                accepted = True
+                native_turn_id = payload.get("turn_id")
+                if isinstance(native_turn_id, str):
+                    try:
+                        turn_id = UUID(native_turn_id).hex
+                    except ValueError:
+                        pass
+                resolved_cwd = resolved_cwd or payload.get("cwd")
+                if resolved_cwd:
+                    request_payload = {**request_payload, "cwd": resolved_cwd}
+                write_json(session_dir / "request.json", request_payload)
+                if prompt:
+                    append_message(session_dir, "user", prompt)
+                if handshake is not None:
+                    persist(handshake)
+            if (
+                require_shared_history
+                and not accepted
+                and kind not in {"meta", "error", "state"}
+                and not (kind == "done" and payload.get("result") == "cancelled")
+            ):
+                payload = event(
+                    "error", message="ACP ended or produced output before accepting the turn."
+                )
+                kind = "error"
             if kind == "question":
                 _questions[session_id] = payload
             elif kind == "delta":
                 assistant_content += str(payload.get("content", ""))
             elif kind == "artifact" and payload.get("path"):
                 manifest = session_dir / "artifacts" / "manifest.json"
-                existing = json.loads(manifest.read_text()) if manifest.exists() else []
+                existing = json.loads(read_history_text(manifest)) if manifest.exists() else []
                 existing.append(payload)
                 write_json(manifest, existing)
             elif kind == "error":
@@ -545,8 +774,6 @@ async def relay_acp_subprocess(
                 if result not in ("completed", "cancelled"):
                     failed = True
                     payload = event("error", message=f"Agent run ended: {result or 'unknown'}")
-                elif cancel_sent:
-                    payload["result"] = "cancelled"
                 terminal = True
                 finish(payload)
             yield persist(payload)
@@ -593,6 +820,7 @@ async def relay_acp_subprocess(
                     if not task.done():
                         task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
+            os.close(relay_lock)
             _active_runs.pop(session_id, None)
             _answers.pop(session_id, None)
             _questions.pop(session_id, None)

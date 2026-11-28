@@ -13,12 +13,18 @@ from models import FsAgentBackend
 from scripts.common import (
     answer_question,
     cancel_run,
+    get_model_sessions_root,
     get_runtime_root,
     get_sessions_root,
+    is_legacy_session,
     is_run_active,
+    list_history_names,
     pending_question,
+    read_history_bytes,
+    read_history_text,
     session_command,
     workspace_command,
+    write_json,
 )
 from scripts.fs_agent import stream_filesystem_agent
 
@@ -27,12 +33,32 @@ def _short(s: str, n: int = 40) -> str:
     return (s[:n] + "...") if len(s) > n else s
 
 
-def _format_session_timestamp(value: str) -> str:
+def _parse_session_timestamp(value: str) -> datetime | None:
+    if not value:
+        return None
     try:
-        timestamp = datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
     except ValueError:
+        pass
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except ValueError:
+        return None
+
+
+def _timestamp_sort_key(value: str) -> float:
+    parsed = _parse_session_timestamp(value)
+    return parsed.timestamp() if parsed is not None else 0.0
+
+
+def _format_session_timestamp(value: str) -> str:
+    parsed = _parse_session_timestamp(value)
+    if parsed is None:
         return value
-    return timestamp.strftime("%d %b %Y, %H:%M UTC")
+    return parsed.strftime("%d %b %Y, %H:%M UTC")
 
 
 def read_text(data: Any) -> str:
@@ -69,7 +95,7 @@ def _workspace_path() -> Path:
 def _read_workspaces() -> dict[str, dict[str, Any]]:
     legacy: dict[str, dict[str, Any]] = {DEFAULT_WORKSPACE_ID: {"name": "General", "sessions": []}}
     try:
-        payload = json.loads(_workspace_path().read_text(encoding="utf-8"))
+        payload = json.loads(read_history_text(_workspace_path()))
         if isinstance(payload, dict) and payload:
             legacy = payload
     except (OSError, json.JSONDecodeError):
@@ -77,27 +103,13 @@ def _read_workspaces() -> dict[str, dict[str, Any]]:
     try:
         if _workspace_path().exists():
             workspace_command("import", str(_workspace_path()))
-        catalog = workspace_command("list")
-        for wid, data in legacy.items():
-            if wid not in catalog:
-                continue  # Already imported or deliberately deleted from the shared catalog.
-            catalog[wid]["sessions"] = list(data.get("sessions", []))
-        for item in session_command("list", "--all"):
-            workspace = item.get("workspace_id", DEFAULT_WORKSPACE_ID)
-            if workspace in catalog:
-                # The backend owns identity once a model transcript exists.
-                for entry in catalog.values():
-                    entry["sessions"] = [
-                        sid for sid in entry.get("sessions", []) if sid != item["id"]
-                    ]
-                catalog[workspace].setdefault("sessions", []).append(item["id"])
-        return cast(dict[str, dict[str, Any]], catalog)
+        return cast(dict[str, dict[str, Any]], workspace_command("list"))
     except (RuntimeError, OSError, ValueError):
         return legacy
 
 
 def _write_workspaces(workspaces: dict[str, dict[str, Any]]) -> None:
-    _workspace_path().write_text(json.dumps(workspaces, indent=2), encoding="utf-8")
+    write_json(_workspace_path(), workspaces)
 
 
 def _workspace_choices() -> list[tuple[str, str]]:
@@ -119,62 +131,135 @@ def _create_workspace(name: str) -> dict[str, Any]:
         ):
             raise gr.Error(f"Workspace creation failed: {error}") from error
         # Offline creation remains usable; the one-time import migrates it after a build.
-    workspaces[workspace_id] = {"name": cleaned[:80], "sessions": []}
-    _write_workspaces(workspaces)
+        workspaces[workspace_id] = {"name": cleaned[:80], "sessions": []}
+        _write_workspaces(workspaces)
     return gr.update(choices=_workspace_choices(), value=workspace_id)
 
 
-def _add_session_to_workspace(workspace_id: str, session_id: str) -> None:
-    workspaces = _read_workspaces()
-    target_id = workspace_id if workspace_id in workspaces else DEFAULT_WORKSPACE_ID
-    for data in workspaces.values():
-        data["sessions"] = [sid for sid in data.get("sessions", []) if sid != session_id]
-    workspaces[target_id].setdefault("sessions", []).append(session_id)
-    _write_workspaces(workspaces)
+def _unsupported_history_cli(error: Exception) -> bool:
+    return any(
+        reason in str(error)
+        for reason in ("Build the Alfred CLI", "does not support shared history")
+    )
+
+
+def _offline_legacy_entry(sid: str) -> dict[str, Any] | None:
+    if not _is_valid_session_id(sid):
+        return None
+    try:
+        if not is_legacy_session(sid):
+            return None
+        directory = get_sessions_root() / sid
+        try:
+            request = json.loads(read_history_text(directory / "request.json"))
+        except FileNotFoundError:
+            read_history_text(directory / "messages.ndjson")
+            request = {}
+        try:
+            metadata = json.loads(read_history_text(get_model_sessions_root() / f"{sid}.meta.json"))
+        except FileNotFoundError:
+            metadata = {}
+        try:
+            catalog = json.loads(read_history_text(_workspace_path()))
+        except FileNotFoundError:
+            catalog = {}
+        memberships = [
+            workspace for workspace, data in catalog.items() if sid in data.get("sessions", [])
+        ]
+        if len(memberships) > 1 and "workspace_id" not in metadata:
+            return None
+        workspace = metadata.get(
+            "workspace_id",
+            memberships[0] if memberships else request.get("workspace_id", "general"),
+        )
+        return {
+            "id": sid,
+            "workspace_id": workspace,
+            "deleted": metadata.get("deleted", False),
+            "title": metadata.get("title") or request.get("prompt") or sid,
+            "timestamp": datetime.fromtimestamp(directory.stat().st_mtime, UTC).isoformat(),
+        }
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
 
 
 def get_sessions(workspace_id: str | None = None) -> list[dict]:
-    root = get_sessions_root()
-    if not root.exists():
-        return []
-    sessions = []
-    for d in sorted(root.iterdir(), key=lambda d: d.name, reverse=True):
-        if not d.is_dir():
-            continue
-        req = d / "request.json"
-        if not req.exists():
-            continue
-        try:
-            data = json.loads(req.read_text())
-            sessions.append(
-                {
-                    "id": d.name,
-                    "prompt": data.get("prompt", ""),
-                    "timestamp": d.name.split("-")[0],
-                }
-            )
-        except Exception:
-            pass
     try:
-        all_sessions = session_command("list", "--all")
-        hidden_ids = {item["id"] for item in all_sessions if item.get("deleted")}
-        sessions = [item for item in sessions if item["id"] not in hidden_ids]
-        backend_sessions = [item for item in all_sessions if not item.get("deleted")]
-        titles = {item["id"]: item["prompt"] for item in backend_sessions}
-        for item in sessions:
-            item["prompt"] = titles.get(item["id"], item["prompt"])
-        known_ids = {item["id"] for item in sessions}
-        sessions.extend(item for item in backend_sessions if item["id"] not in known_ids)
+        args = ["--workspace", workspace_id] if workspace_id is not None else []
+        rows = session_command("list", *args)
+    except (RuntimeError, OSError, ValueError) as error:
+        if not _unsupported_history_cli(error):
+            return []
+        try:
+            rows = [
+                entry
+                for name in list_history_names(get_sessions_root())
+                if (entry := _offline_legacy_entry(name)) is not None
+            ]
+        except OSError:
+            return []
+    if not isinstance(rows, list):
+        return []
+    sessions = [
+        {
+            "id": item["id"],
+            "prompt": item.get("title") or item.get("prompt", ""),
+            "timestamp": item.get("timestamp", ""),
+            "workspace_id": item["workspace_id"],
+        }
+        for item in rows
+        if isinstance(item, dict)
+        and _is_valid_session_id(str(item.get("id", "")))
+        and isinstance(item.get("workspace_id"), str)
+        and not item.get("deleted")
+        and (workspace_id is None or item["workspace_id"] == workspace_id)
+    ]
+    sessions.sort(
+        key=lambda item: (_timestamp_sort_key(str(item.get("timestamp", ""))), str(item["id"])),
+        reverse=True,
+    )
+    return sessions
+
+
+def get_deleted_sessions(workspace_id: str | None = DEFAULT_WORKSPACE_ID) -> list[dict]:
+    args = ["list", "--deleted"]
+    if workspace_id is not None:
+        args.extend(["--workspace", workspace_id])
+    try:
+        items = session_command(*args)
     except (RuntimeError, OSError, ValueError):
-        pass  # Legacy UI-only histories remain available before the CLI is built.
-    if workspace_id is None:
-        return sessions
-    workspaces = _read_workspaces()
-    known_sessions = {sid for item in workspaces.values() for sid in item.get("sessions", [])}
-    allowed = set(workspaces.get(workspace_id, {}).get("sessions", []))
-    if workspace_id == DEFAULT_WORKSPACE_ID:
-        allowed.update(session["id"] for session in sessions if session["id"] not in known_sessions)
-    return [session for session in sessions if session["id"] in allowed]
+        return []
+    deleted = [
+        {
+            "id": item["id"],
+            "prompt": item.get("title") or item.get("prompt", ""),
+            "timestamp": item.get("timestamp", ""),
+            "workspace_id": item["workspace_id"],
+        }
+        for item in items
+        if isinstance(item, dict)
+        and item.get("id")
+        and isinstance(item.get("workspace_id"), str)
+        and (workspace_id is None or item["workspace_id"] == workspace_id)
+    ]
+    deleted.sort(
+        key=lambda item: (_timestamp_sort_key(str(item.get("timestamp", ""))), str(item["id"])),
+        reverse=True,
+    )
+    return deleted
+
+
+def _build_deleted_choices(
+    workspace_id: str | None = DEFAULT_WORKSPACE_ID,
+) -> tuple[list[tuple[str, str]], None]:
+    choices: list[tuple[str, str]] = []
+    for s in get_deleted_sessions(workspace_id):
+        lbl = s["prompt"][:40] or "Empty session"
+        if len(s["prompt"]) > 40:
+            lbl += "..."
+        lbl += f" ({_format_session_timestamp(s['timestamp'])})"
+        choices.append((lbl, s["id"]))
+    return choices, None
 
 
 def _render_status(st: str, dt: str) -> str:
@@ -242,78 +327,215 @@ def _build_history_choices(
             lbl += "..."
         lbl += f"\n{_format_session_timestamp(s['timestamp'])}"
         choices.append((lbl, s["id"]))
-    value = sid if any(c[1] == sid for c in choices) else None
-    return choices, value
+    if sid and not any(choice[1] == sid for choice in choices):
+        choices.append((sid, sid))
+    return choices, sid
+
+
+def _is_valid_session_id(sid: str) -> bool:
+    return bool(
+        sid
+        and len(sid) <= 128
+        and all(char.isascii() and (char.isalnum() or char in "-_") for char in sid)
+    )
+
+
+def _preserve_navigation_on_error(
+    reason: str,
+    current_sid: str | None,
+    workspace_id: str,
+) -> tuple[Any, ...]:
+    choices, restored = _build_history_choices(current_sid, workspace_id)
+    detail = f"Could not open conversation: {reason} Previous selection preserved."
+    return (
+        gr.skip(),
+        gr.skip(),
+        gr.skip(),
+        "error",
+        detail,
+        gr.skip(),
+        gr.skip(),
+        gr.skip(),
+        gr.update(choices=choices, value=restored),
+        gr.skip(),
+    )
+
+
+def _read_session_artifacts(session_dir: Path) -> list[dict]:
+    events_file = session_dir / "events.ndjson"
+    if not events_file.exists():
+        return []
+    artifacts: list[dict] = []
+    try:
+        for line in read_history_text(events_file).splitlines():
+            if not line.strip():
+                continue
+            ev = json.loads(line)
+            if isinstance(ev, dict) and ev.get("type") == "artifact":
+                artifacts.append(ev)
+    except Exception:
+        pass
+    return artifacts
+
+
+class ConversationMessages(list[dict]):
+    """Gradio state carrying the revision of the transcript rendered in this tab."""
+
+    def __init__(self, messages: list[dict], session_id: str, revision: str | None):
+        super().__init__(messages)
+        self.session_id = session_id
+        self.revision = revision
 
 
 def _load_session_into_state(
-    sid: str,
+    sid: str | None,
     workspace_id: str = DEFAULT_WORKSPACE_ID,
+    current_sid: str | None = None,
+    *,
+    directory_output: list[str] | None = None,
 ) -> tuple[Any, ...]:
     if not sid:
         return (gr.skip(),) * 10
-    if not all(char.isascii() and (char.isalnum() or char in "-_") for char in sid):
-        raise gr.Error("Invalid session identity")
+    if not _is_valid_session_id(sid):
+        return _preserve_navigation_on_error("Invalid session identity.", current_sid, workspace_id)
     session_dir = get_sessions_root() / sid
-    backend_messages = None
+    backend_data: dict[str, Any] | None = None
+    legacy_data: dict[str, Any] | None = None
     try:
-        backend_messages = session_command("show", sid, "--workspace", workspace_id)["messages"]
-    except RuntimeError as error:
-        if "another workspace" in str(error) or "deleted" in str(error):
-            raise gr.Error(str(error)) from error
-    except (OSError, ValueError):
-        pass
-    if not session_dir.exists() or not (session_dir / "messages.ndjson").exists():
-        if backend_messages is not None:
-            loaded: list[dict] = [
-                rendered
-                for message in backend_messages
-                if message.get("role") != "system"
-                and (rendered := _backend_message(message)) is not None
-            ]
-            return (
-                loaded,
-                [],
-                sid,
-                "idle",
-                "Session loaded.",
-                None,
-                None,
-                None,
-                gr.update(value=sid),
-                loaded,
+        raw_backend = session_command("show", sid, "--workspace", workspace_id)
+        if not isinstance(raw_backend, dict) or not isinstance(raw_backend.get("messages"), list):
+            return _preserve_navigation_on_error(
+                "Conversation payload is malformed.", current_sid, workspace_id
             )
-        raise gr.Error("Conversation could not be loaded; previous selection is preserved.")
+        if raw_backend.get("workspace_id") != workspace_id or raw_backend.get("deleted"):
+            return _preserve_navigation_on_error(
+                "Conversation is unavailable in this workspace.", current_sid, workspace_id
+            )
+        if raw_backend.get("legacy"):
+            legacy_data = raw_backend
+        else:
+            backend_data = raw_backend
+    except (RuntimeError, OSError, ValueError) as error:
+        legacy = _offline_legacy_entry(sid) if _unsupported_history_cli(error) else None
+        if not legacy or legacy["workspace_id"] != workspace_id or legacy["deleted"]:
+            return _preserve_navigation_on_error(str(error), current_sid, workspace_id)
+
+    # Authoritative backend transcript always wins when present, preventing UI/model divergence.
+    if backend_data is not None:
+        saved_directory = backend_data.get("working_dir")
+        directory_warning = None
+        if saved_directory is not None:
+            if not isinstance(saved_directory, str):
+                return _preserve_navigation_on_error(
+                    "Invalid saved working directory.", current_sid, workspace_id
+                )
+            directory = Path(saved_directory)
+            try:
+                available = (
+                    directory.is_absolute()
+                    and directory.resolve(strict=True) == directory
+                    and directory.is_dir()
+                )
+            except (OSError, RuntimeError, ValueError):
+                available = False
+            if not available:
+                directory_warning = (
+                    "Saved working directory is unavailable. Conversation opened read-only."
+                )
+        if directory_output is not None:
+            # Never offer an unavailable saved path as the active directory; the
+            # user must choose one explicitly before the next turn can run.
+            directory_output.append(
+                saved_directory if saved_directory and not directory_warning else ""
+            )
+        loaded = _messages_from_backend(backend_data["messages"])
+        for attempt in backend_data.get("attempts", []):
+            if attempt.get("status") == "completed":
+                continue
+            loaded.append({"role": "user", "content": attempt.get("prompt", "")})
+            loaded.extend(_tool_messages_from_events(attempt.get("events", [])))
+            status = attempt.get("status", "interrupted")
+            loaded.append({"role": "assistant", "content": f"Turn {status}."})
+        revision = backend_data.get("revision")
+        loaded = ConversationMessages(loaded, sid, revision if isinstance(revision, str) else None)
+        warning = directory_warning or backend_data.get("events_warning")
+        new_artifacts = _read_session_artifacts(session_dir) if session_dir.exists() else []
+        choices, _ = _build_history_choices(sid, workspace_id)
+        return (
+            loaded,
+            new_artifacts,
+            sid,
+            "error" if warning else "idle",
+            warning or "Session loaded.",
+            None,
+            None,
+            None,
+            gr.update(choices=choices, value=sid),
+            loaded,
+        )
 
     req_file = session_dir / "request.json"
     events_file = session_dir / "events.ndjson"
     messages_file = session_dir / "messages.ndjson"
+    if any(path.is_symlink() for path in (session_dir, req_file, events_file, messages_file)):
+        return _preserve_navigation_on_error(
+            "Conversation files must be regular files.", current_sid, workspace_id
+        )
+    if not session_dir.exists() or (not messages_file.exists() and not req_file.exists()):
+        return _preserve_navigation_on_error(
+            "Conversation does not exist.", current_sid, workspace_id
+        )
 
-    meta = {}
+    meta: dict[str, Any] = {}
     if req_file.exists():
         try:
-            meta = json.loads(req_file.read_text())
-        except Exception:
-            pass
+            parsed_meta = json.loads(read_history_text(req_file))
+            if isinstance(parsed_meta, dict):
+                meta = parsed_meta
+        except (OSError, json.JSONDecodeError):
+            if not messages_file.exists():
+                return _preserve_navigation_on_error(
+                    "Conversation metadata is unreadable.", current_sid, workspace_id
+                )
 
-    events = []
-    if events_file.exists():
+    events: list[dict[str, Any]] = []
+    events_warning = None
+    if legacy_data is not None and isinstance(legacy_data.get("events"), list):
+        events = legacy_data["events"]
+        events_warning = legacy_data.get("events_warning")
+    else:
         try:
-            for line in events_file.read_text().splitlines():
-                if line.strip():
-                    events.append(json.loads(line))
-        except Exception:
-            pass
+            raw_events = read_history_bytes(events_file)
+        except FileNotFoundError:
+            raw_events = b""
+        except OSError as error:
+            raw_events = b""
+            events_warning = str(error)
+        for index, line in enumerate(raw_events.split(b"\n"), start=1):
+            if not line.strip():
+                continue
+            try:
+                parsed_event = json.loads(line.decode("utf-8"))
+                if not isinstance(parsed_event, dict):
+                    raise ValueError("Invalid event record")
+                events.append(parsed_event)
+            except (UnicodeError, ValueError):
+                events_warning = events_warning or f"Malformed tool event on line {index}"
 
-    messages_list = None
+    messages_list: list[dict[str, Any]] | None = None
     if messages_file.exists():
         try:
             messages_list = []
-            for line in messages_file.read_text().splitlines():
+            for line in read_history_text(messages_file).splitlines():
                 if line.strip():
-                    messages_list.append(json.loads(line))
-        except Exception:
-            pass
+                    parsed_msg = json.loads(line)
+                    if not isinstance(parsed_msg, dict) or "role" not in parsed_msg:
+                        raise ValueError("Invalid message record")
+                    messages_list.append(parsed_msg)
+        except (OSError, json.JSONDecodeError, ValueError):
+            return _preserve_navigation_on_error(
+                "Conversation transcript is unreadable.", current_sid, workspace_id
+            )
 
     new_msgs: list[dict] = []
     new_artifacts: list[dict] = [ev for ev in events if ev.get("type") == "artifact"]
@@ -321,11 +543,12 @@ def _load_session_into_state(
 
     def history_message(msg: dict) -> dict | None:
         image_b64 = None
-        if msg.get("image_ref"):
-            img_path = session_dir / msg["image_ref"]
+        image_ref = msg.get("image_ref")
+        if isinstance(image_ref, str) and image_ref == Path(image_ref).name:
+            img_path = session_dir / image_ref
             if img_path.exists():
                 try:
-                    image_b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
+                    image_b64 = base64.b64encode(read_history_bytes(img_path)).decode("utf-8")
                 except Exception:
                     pass
         content = str(msg.get("content", ""))
@@ -418,7 +641,7 @@ def _load_session_into_state(
         upload_path = session_dir / "upload.png"
         if upload_path.exists():
             try:
-                image_b64 = base64.b64encode(upload_path.read_bytes()).decode("utf-8")
+                image_b64 = base64.b64encode(read_history_bytes(upload_path)).decode("utf-8")
             except Exception:
                 pass
 
@@ -435,13 +658,16 @@ def _load_session_into_state(
             )
         new_msgs = _insert_tool_activity(new_msgs, _tool_messages_from_events(events))
 
+    if directory_output is not None:
+        directory_output.append("")
     choices, _ = _build_history_choices(sid, workspace_id)
     return (
         new_msgs,
         new_artifacts,
         sid,
-        "idle",
-        "Session loaded.",
+        "error" if events_warning else "idle",
+        events_warning
+        or "Legacy Gradio conversation opened read-only. Original model context is unavailable.",
         None,
         None,
         None,
@@ -450,54 +676,215 @@ def _load_session_into_state(
     )
 
 
-def _inspect_trace(sid: str | None) -> tuple[str, str | None]:
+def _select_history(sid: str | None, workspace_id: str, current_sid: str | None) -> tuple[Any, ...]:
+    directory: list[str] = []
+    result = _load_session_into_state(sid, workspace_id, current_sid, directory_output=directory)
+    return (*result, directory[0] if directory else gr.skip())
+
+
+def _inspect_trace(
+    sid: str | None, workspace_id: str = DEFAULT_WORKSPACE_ID
+) -> tuple[str, str | None]:
     if not sid:
         return "", None
     if not all(char.isascii() and (char.isalnum() or char in "-_") for char in sid):
         raise gr.Error("Invalid conversation identity")
-    events_path = get_sessions_root() / sid / "events.ndjson"
-    payload: dict[str, Any] = {"id": sid}
+    try:
+        backend = session_command("show", sid, "--workspace", workspace_id)
+    except (RuntimeError, OSError, ValueError) as error:
+        raise gr.Error(str(error)) from error
+    if backend.get("workspace_id") != workspace_id or backend.get("deleted"):
+        raise gr.Error("Conversation is unavailable in this workspace.")
+    session_dir = get_sessions_root() / sid
+    events_path = session_dir / "events.ndjson"
+    if session_dir.is_symlink() or events_path.is_symlink():
+        raise gr.Error("Conversation files must be regular files.")
+    payload: dict[str, Any] = {"id": sid, "backend": backend}
     if events_path.exists():
         # Preserve the original serialized lines as well as their decoded values.
-        payload["raw_events_ndjson"] = events_path.read_text(encoding="utf-8")
-    try:
-        payload["backend"] = session_command("show", sid)
-    except (RuntimeError, OSError, ValueError) as error:
-        payload["backend_error"] = str(error)
+        payload["raw_events_ndjson"] = read_history_text(events_path)
     raw = json.dumps(payload, indent=2, ensure_ascii=False)
     export_dir = get_sessions_root() / sid / "artifacts"
-    export_dir.mkdir(parents=True, exist_ok=True)
     export_path = export_dir / "full-trace.json"
-    export_path.write_text(raw, encoding="utf-8")
+    write_json(export_path, payload)
     return raw, str(export_path)
 
 
-def _backend_message(message: dict) -> dict | None:
-    role = message.get("role", "assistant")
-    content = message.get("content", "")
+def _extract_tool_result_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
     if isinstance(content, list):
-        parts = []
+        parts: list[str] = []
         for block in content:
-            if block.get("type") in {"tool_use", "tool_result", "thinking", "redacted_thinking"}:
-                parts.append(_fence(json.dumps(block, ensure_ascii=False), "json"))
+            if not isinstance(block, dict):
+                parts.append(str(block))
             elif block.get("type") == "text":
                 parts.append(str(block.get("text", "")))
             elif block.get("type") == "image":
-                source = block.get("source", {})
-                if source.get("type") == "base64":
-                    parts.append(
-                        f"![image](data:{source.get('media_type')};base64,{source.get('data')})"
-                    )
-        content = "\n".join(parts)
-    if role == "tool" or message.get("tool_calls"):
-        return {
-            "role": "assistant",
-            "content": _fence(json.dumps(message, ensure_ascii=False), "json"),
-            "kind": "tool",
-        }
-    if not content:
+                parts.append("[image]")
+            else:
+                parts.append(json.dumps(block, ensure_ascii=False))
+        return "\n".join(parts)
+    if content is None:
+        return ""
+    return json.dumps(content, ensure_ascii=False)
+
+
+def _format_image_block(block: dict) -> str | None:
+    source = block.get("source", {})
+    if not isinstance(source, dict):
         return None
-    return {"role": "user" if role == "user" else "assistant", "content": str(content)}
+    if source.get("type") == "base64" and source.get("data"):
+        media_type = source.get("media_type") or "image/png"
+        return f"![image](data:{media_type};base64,{source['data']})"
+    if source.get("url"):
+        return f"![image]({source['url']})"
+    return None
+
+
+def _messages_from_backend(backend_messages: list[dict]) -> list[dict]:
+    """Convert authoritative Cersei model messages to Gradio messages with tool metadata."""
+    rendered: list[dict] = []
+    tool_names_by_id: dict[str, str] = {}
+
+    for message in backend_messages:
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get("role", "assistant"))
+        if role == "system":
+            continue
+        content = message.get("content", "")
+
+        if role == "tool":
+            tool_use_id = str(message.get("tool_call_id") or message.get("tool_use_id") or "")
+            name = str(message.get("name") or tool_names_by_id.get(tool_use_id) or "tool")
+            tool_msg = _tool_event_message(
+                {
+                    "name": name,
+                    "output": _extract_tool_result_text(content),
+                    "is_error": bool(message.get("is_error", False)),
+                },
+                "result",
+            )
+            tool_msg["tool_name"] = name
+            if tool_use_id:
+                tool_msg["tool_use_id"] = tool_use_id
+            rendered.append(tool_msg)
+            continue
+
+        if isinstance(content, list):
+            user_images: list[str] = []
+            user_texts: list[str] = []
+
+            def flush_user_parts() -> None:
+                if not user_images and not user_texts:
+                    return
+                prefix = "".join(f"{img}\n\n" for img in user_images)
+                body = "\n".join(user_texts)
+                combined = (prefix + body) if body else prefix.rstrip()
+                if combined.strip():
+                    rendered.append({"role": "user", "content": combined})
+                user_images.clear()
+                user_texts.clear()
+
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type")
+                if btype == "tool_use":
+                    flush_user_parts()
+                    tool_use_id = str(block.get("id") or "")
+                    name = str(block.get("name") or "tool")
+                    if tool_use_id:
+                        tool_names_by_id[tool_use_id] = name
+                    req_msg = _tool_event_message(
+                        {"name": name, "arguments": block.get("input", {})},
+                        "request",
+                    )
+                    req_msg["status"] = "done"
+                    req_msg["tool_name"] = name
+                    if tool_use_id:
+                        req_msg["tool_use_id"] = tool_use_id
+                    rendered.append(req_msg)
+                elif btype == "tool_result":
+                    flush_user_parts()
+                    tool_use_id = str(block.get("tool_use_id") or "")
+                    name = str(block.get("name") or tool_names_by_id.get(tool_use_id) or "tool")
+                    res_msg = _tool_event_message(
+                        {
+                            "name": name,
+                            "output": _extract_tool_result_text(block.get("content")),
+                            "is_error": bool(block.get("is_error", False)),
+                        },
+                        "result",
+                    )
+                    res_msg["tool_name"] = name
+                    if tool_use_id:
+                        res_msg["tool_use_id"] = tool_use_id
+                    rendered.append(res_msg)
+                elif btype == "thinking":
+                    flush_user_parts()
+                    thinking = str(block.get("thinking") or "").strip()
+                    if thinking:
+                        fenced = _fence(_truncate(thinking, 4000))
+                        rendered.append(
+                            {
+                                "role": "assistant",
+                                "content": f"💭 **Thinking**\n\n{fenced}",
+                                "status": "done",
+                            }
+                        )
+                elif btype == "image":
+                    image_md = _format_image_block(block)
+                    if image_md:
+                        if role == "user":
+                            user_images.append(image_md)
+                        else:
+                            rendered.append(
+                                {"role": "assistant", "content": image_md, "status": "done"}
+                            )
+                elif btype == "text":
+                    text = str(block.get("text") or "")
+                    if not text:
+                        continue
+                    if role == "user":
+                        user_texts.append(text)
+                    else:
+                        rendered.append({"role": "assistant", "content": text, "status": "done"})
+            flush_user_parts()
+        elif isinstance(content, str) and content.strip():
+            entry: dict[str, Any] = {
+                "role": "user" if role == "user" else "assistant",
+                "content": content,
+            }
+            if entry["role"] == "assistant":
+                entry["status"] = "done"
+            rendered.append(entry)
+
+        tool_calls = message.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for call in tool_calls:
+                if not isinstance(call, dict):
+                    continue
+                fn = call.get("function", {}) if isinstance(call.get("function"), dict) else {}
+                tool_use_id = str(call.get("id") or "")
+                name = str(fn.get("name") or call.get("name") or "tool")
+                arguments = fn.get("arguments", call.get("arguments", {}))
+                if tool_use_id:
+                    tool_names_by_id[tool_use_id] = name
+                req_msg = _tool_event_message({"name": name, "arguments": arguments}, "request")
+                req_msg["status"] = "done"
+                req_msg["tool_name"] = name
+                if tool_use_id:
+                    req_msg["tool_use_id"] = tool_use_id
+                rendered.append(req_msg)
+
+    return rendered
+
+
+def _backend_message(message: dict) -> dict | None:
+    converted = _messages_from_backend([message])
+    return converted[0] if converted else None
 
 
 def _parse_prompt_payload(payload: Any) -> tuple[str, list]:
@@ -710,6 +1097,26 @@ async def _handle_send_stream(
         )
         return
 
+    selected_revision = None
+    if isinstance(current_msgs, ConversationMessages) and current_msgs.session_id == current_sid:
+        selected_revision = current_msgs.revision
+    if current_sid and selected_revision is None:
+        choices, val = _build_history_choices(current_sid, workspace_id)
+        yield (
+            current_msgs,
+            current_msgs,
+            current_artifacts,
+            "error",
+            "This conversation is read-only: reload it from the saved history before sending.",
+            current_sid,
+            current_res,
+            None,
+            None,
+            gr.update(value={"text": "", "files": []}),
+            gr.update(choices=choices, value=val),
+        )
+        return
+
     user_content = prompt_str
     if images:
         preview = "".join(
@@ -719,7 +1126,6 @@ async def _handle_send_stream(
         user_content = preview + prompt_str
 
     new_msgs = current_msgs + [{"role": "user", "content": user_content}]
-    choices, val = _build_history_choices(current_sid, workspace_id)
     yield (
         new_msgs,
         new_msgs,
@@ -731,7 +1137,7 @@ async def _handle_send_stream(
         None,
         None,
         gr.update(value={"text": "", "files": []}),
-        gr.update(choices=choices, value=val),
+        gr.skip(),
     )
 
     agent_prompt = prompt_str
@@ -753,21 +1159,26 @@ async def _handle_send_stream(
         backend=cast(FsAgentBackend, backend_val),
         images=images or None,
         workspace_id=workspace_id,
+        selected_revision=selected_revision,
     )
 
     new_arts = list(current_artifacts)
     new_sid = current_sid
     res_b = current_res
+    run_started = False
+    displayed_revision = selected_revision
 
     try:
         async for event in gen:
             et = event.get("type", "")
+            run_started |= et not in {"error", "state", "meta"}
             if et == "meta":
                 new_sid = str(event.get("session_id") or new_sid)
                 res_b = str(event.get("backend") or res_b)
-                if new_sid:
-                    _add_session_to_workspace(workspace_id, new_sid)
-                choices, val = _build_history_choices(new_sid, workspace_id)
+                revision = event.get("revision")
+                if current_sid is None and isinstance(revision, str):
+                    displayed_revision = revision
+
                 yield (
                     new_msgs,
                     new_msgs,
@@ -779,10 +1190,9 @@ async def _handle_send_stream(
                     None,
                     None,
                     gr.update(),
-                    gr.update(choices=choices, value=val),
+                    gr.skip(),
                 )
             elif et in {"question", "question_error"}:
-                choices, val = _build_history_choices(new_sid, workspace_id)
                 yield (
                     new_msgs,
                     new_msgs,
@@ -794,13 +1204,13 @@ async def _handle_send_stream(
                     None,
                     None,
                     gr.update(),
-                    gr.update(choices=choices, value=val),
+                    gr.skip(),
                 )
             elif et == "delta":
                 text = read_text(event)
                 if text:
                     new_msgs = _append_assistant_delta(new_msgs, text)
-                    choices, val = _build_history_choices(new_sid, workspace_id)
+
                     yield (
                         new_msgs,
                         new_msgs,
@@ -812,11 +1222,11 @@ async def _handle_send_stream(
                         None,
                         None,
                         gr.update(),
-                        gr.update(choices=choices, value=val),
+                        gr.skip(),
                     )
             elif et == "tool_request":
                 new_msgs = new_msgs + [_tool_event_message(event, "request")]
-                choices, val = _build_history_choices(new_sid, workspace_id)
+
                 yield (
                     new_msgs,
                     new_msgs,
@@ -828,12 +1238,12 @@ async def _handle_send_stream(
                     None,
                     None,
                     gr.update(),
-                    gr.update(choices=choices, value=val),
+                    gr.skip(),
                 )
             elif et == "tool_result":
                 new_msgs = new_msgs + [_tool_event_message(event, "result")]
                 is_error = str(event.get("is_error", "false")).lower() == "true"
-                choices, val = _build_history_choices(new_sid, workspace_id)
+
                 yield (
                     new_msgs,
                     new_msgs,
@@ -849,11 +1259,11 @@ async def _handle_send_stream(
                     None,
                     None,
                     gr.update(),
-                    gr.update(choices=choices, value=val),
+                    gr.skip(),
                 )
             elif et == "artifact":
                 new_arts = new_arts + [event]
-                choices, val = _build_history_choices(new_sid, workspace_id)
+
                 yield (
                     new_msgs,
                     new_msgs,
@@ -865,7 +1275,7 @@ async def _handle_send_stream(
                     None,
                     None,
                     gr.update(),
-                    gr.update(choices=choices, value=val),
+                    gr.skip(),
                 )
             elif et == "done":
                 outcome = str(event.get("result", ""))
@@ -876,6 +1286,11 @@ async def _handle_send_stream(
                 )
                 msg = event.get("result") or event.get("message") or "Run complete."
                 _mark_last_assistant(new_msgs, final_status)
+                if final_status == "done":
+                    revision = event.get("revision")
+                    displayed_revision = revision if isinstance(revision, str) else None
+                if new_sid:
+                    new_msgs = ConversationMessages(new_msgs, new_sid, displayed_revision)
                 choices, val = _build_history_choices(new_sid, workspace_id)
                 yield (
                     new_msgs,
@@ -893,7 +1308,12 @@ async def _handle_send_stream(
                 return
             elif et == "error":
                 msg = event.get("message") or "The run failed."
-                _mark_last_assistant(new_msgs, "error")
+                if run_started:
+                    _mark_last_assistant(new_msgs, "error")
+                else:
+                    new_msgs = current_msgs
+                if new_sid:
+                    new_msgs = ConversationMessages(new_msgs, new_sid, displayed_revision)
                 choices, val = _build_history_choices(new_sid, workspace_id)
                 yield (
                     new_msgs,
@@ -910,6 +1330,8 @@ async def _handle_send_stream(
                 )
                 return
         _mark_last_assistant(new_msgs, "error")
+        if new_sid:
+            new_msgs = ConversationMessages(new_msgs, new_sid, displayed_revision)
         choices, val = _build_history_choices(new_sid, workspace_id)
         yield (
             new_msgs,
@@ -926,6 +1348,8 @@ async def _handle_send_stream(
         )
     except Exception as e:
         _mark_last_assistant(new_msgs, "error")
+        if new_sid:
+            new_msgs = ConversationMessages(new_msgs, new_sid, displayed_revision)
         choices, val = _build_history_choices(new_sid, workspace_id)
         yield (
             new_msgs,
@@ -970,10 +1394,21 @@ def _fork_session(
     fork_sid = None
     if source_sid:
         try:
-            fork_sid = session_command("fork", source_sid, "--workspace", workspace_id)["id"]
+            if (
+                not isinstance(current_msgs, ConversationMessages)
+                or current_msgs.session_id != source_sid
+                or current_msgs.revision is None
+            ):
+                raise RuntimeError("Reload a resumable conversation before forking.")
+            fork_sid = session_command(
+                "fork", source_sid, "--workspace", workspace_id, "--revision", current_msgs.revision
+            )["id"]
+            loaded = _load_session_into_state(fork_sid, workspace_id, source_sid)
+            if loaded[2] != fork_sid:
+                raise RuntimeError(loaded[4])
+            current_msgs, current_artifacts = loaded[0], loaded[1]
         except (RuntimeError, OSError, ValueError) as error:
             raise gr.Error(f"Fork failed; source conversation preserved: {error}") from error
-        _add_session_to_workspace(workspace_id, fork_sid)
     choices, _ = _build_history_choices(fork_sid, workspace_id)
     return (
         current_msgs,
@@ -990,13 +1425,96 @@ def _fork_session(
     )
 
 
-def _rename_chat(sid: str, title: str, workspace_id: str):
+def _rename_chat(sid: str | None, title: str, workspace_id: str):
+    if not sid:
+        raise gr.Error("Select a saved conversation to rename.")
+    cleaned = (title or "").strip()
+    if not cleaned:
+        raise gr.Error("Title must contain 1–200 characters")
     try:
-        session_command("rename", sid, title, "--workspace", workspace_id)
+        session_command("rename", sid, cleaned, "--workspace", workspace_id)
     except (RuntimeError, OSError, ValueError) as error:
         raise gr.Error(str(error)) from error
     choices, value = _build_history_choices(sid, workspace_id)
-    return gr.update(choices=choices, value=value)
+    return gr.update(choices=choices, value=value), gr.update(value=""), "idle", "Renamed."
+
+
+def _delete_chat(sid: str | None, workspace_id: str):
+    if not sid:
+        raise gr.Error("Select a saved conversation to delete.")
+    try:
+        session_command("delete", sid, "--workspace", workspace_id)
+    except (RuntimeError, OSError, ValueError) as error:
+        raise gr.Error(str(error)) from error
+    history_choices, _ = _build_history_choices(None, workspace_id)
+    deleted_choices, _ = _build_deleted_choices(workspace_id)
+    deleted_value = sid if any(choice[1] == sid for choice in deleted_choices) else None
+    return (
+        [],
+        None,
+        [],
+        "idle",
+        "Conversation deleted. Restore it anytime from Deleted conversations.",
+        None,
+        None,
+        None,
+        gr.update(value={"text": "", "files": []}),
+        gr.update(choices=history_choices, value=None),
+        [],
+        gr.update(choices=deleted_choices, value=deleted_value),
+    )
+
+
+def _restore_chat(
+    deleted_sid: str | None,
+    workspace_id: str,
+    current_sid: str | None = None,
+):
+    if not deleted_sid:
+        raise gr.Error("Select a deleted conversation to restore.")
+    try:
+        session_command("restore", deleted_sid, "--workspace", workspace_id)
+    except (RuntimeError, OSError, ValueError) as error:
+        raise gr.Error(str(error)) from error
+    history_choices, history_val = _build_history_choices(current_sid, workspace_id)
+    deleted_choices, _ = _build_deleted_choices(workspace_id)
+    return (
+        gr.update(choices=history_choices, value=history_val),
+        gr.update(choices=deleted_choices, value=None),
+        "idle",
+        "Conversation restored.",
+    )
+
+
+def _switch_workspace(target_workspace_id: str | None, current_workspace_id: str):
+    if target_workspace_id == current_workspace_id:
+        return (gr.skip(),) * 14
+    workspaces = _read_workspaces()
+    if not target_workspace_id or target_workspace_id not in workspaces:
+        return (
+            gr.skip(),
+            gr.skip(),
+            gr.skip(),
+            "error",
+            "Workspace not found; previous selection preserved.",
+            gr.skip(),
+            gr.skip(),
+            gr.skip(),
+            gr.skip(),
+            gr.skip(),
+            gr.skip(),
+            gr.skip(),
+            gr.update(choices=_workspace_choices(), value=current_workspace_id),
+            gr.skip(),
+        )
+    cleared = _clear_state("Workspace ready.", target_workspace_id)
+    deleted_choices, _ = _build_deleted_choices(target_workspace_id)
+    return (
+        *cleared,
+        gr.update(choices=deleted_choices, value=None),
+        gr.skip(),
+        target_workspace_id,
+    )
 
 
 def _rename_workspace(workspace_id: str, name: str):
@@ -1012,10 +1530,6 @@ def _delete_workspace(workspace_id: str):
         workspace_command("delete", workspace_id)
     except (RuntimeError, OSError, ValueError) as error:
         raise gr.Error(str(error)) from error
-    # Drop the disposable UI membership only after the backend commits.
-    local = _read_workspaces()
-    local.pop(workspace_id, None)
-    _write_workspaces(local)
     return gr.update(choices=_workspace_choices(), value=DEFAULT_WORKSPACE_ID)
 
 
@@ -1031,6 +1545,7 @@ with gr.Blocks(
     resolved_backend = gr.State(None)
     pending_image = gr.State(None)
     pending_image_name = gr.State(None)
+    active_workspace_id = gr.State(DEFAULT_WORKSPACE_ID)
 
     with gr.Sidebar(width=280, position="left", open=True, elem_id="sidebar"):
         gr.Markdown("## A.L.F.R.E.D.", elem_id="brand")
@@ -1049,9 +1564,17 @@ with gr.Blocks(
             workspace_title = gr.Textbox(label="Workspace name")
             rename_workspace_btn = gr.Button("Rename workspace")
             delete_workspace_btn = gr.Button("Delete empty workspace")
-        with gr.Accordion("Rename conversation", open=False):
+        with gr.Accordion("Manage conversation", open=False):
             conversation_title = gr.Textbox(label="Conversation title")
             rename_chat_btn = gr.Button("Rename conversation")
+            delete_chat_btn = gr.Button("Delete conversation")
+            deleted_history_dropdown = gr.Dropdown(
+                choices=[],
+                value=None,
+                label="Deleted conversations",
+                interactive=True,
+            )
+            restore_chat_btn = gr.Button("Restore conversation")
         gr.Markdown("### History", elem_classes=["sidebar-section-title"])
         history_radio = gr.Radio(
             label="Session history",
@@ -1178,7 +1701,7 @@ with gr.Blocks(
 
     inspect_trace_btn.click(
         _inspect_trace,
-        inputs=[session_id],
+        inputs=[session_id, active_workspace_id],
         outputs=[trace_code, trace_download],
         api_visibility="private",
     )
@@ -1186,7 +1709,32 @@ with gr.Blocks(
     rename_chat_btn.click(
         _rename_chat,
         inputs=[session_id, conversation_title, workspace_selector],
-        outputs=[history_radio],
+        outputs=[history_radio, conversation_title, status, status_detail],
+        api_visibility="private",
+    )
+    delete_chat_btn.click(
+        _delete_chat,
+        inputs=[session_id, workspace_selector],
+        outputs=[
+            messages,
+            session_id,
+            artifacts,
+            status,
+            status_detail,
+            resolved_backend,
+            pending_image,
+            pending_image_name,
+            prompt,
+            history_radio,
+            chatbot,
+            deleted_history_dropdown,
+        ],
+        api_visibility="private",
+    )
+    restore_chat_btn.click(
+        _restore_chat,
+        inputs=[deleted_history_dropdown, workspace_selector, session_id],
+        outputs=[history_radio, deleted_history_dropdown, status, status_detail],
         api_visibility="private",
     )
     rename_workspace_btn.click(
@@ -1268,11 +1816,8 @@ with gr.Blocks(
 
     def _refresh_history(sid, workspace_id):
         choices, val = _build_history_choices(sid, workspace_id)
-        return gr.update(choices=choices, value=val)
-
-    def _change_workspace(workspace_id):
-        choices, _ = _build_history_choices(None, workspace_id)
-        return gr.update(choices=choices, value=None)
+        deleted_choices, _ = _build_deleted_choices(workspace_id)
+        return gr.update(choices=choices, value=val), gr.update(choices=deleted_choices)
 
     create_workspace_btn.click(
         _create_workspace,
@@ -1285,8 +1830,8 @@ with gr.Blocks(
         api_visibility="private",
     )
     workspace_selector.change(
-        lambda workspace_id: _clear_state("Workspace ready.", workspace_id),
-        inputs=[workspace_selector],
+        _switch_workspace,
+        inputs=[workspace_selector, active_workspace_id],
         outputs=[
             messages,
             session_id,
@@ -1299,6 +1844,9 @@ with gr.Blocks(
             prompt,
             history_radio,
             chatbot,
+            deleted_history_dropdown,
+            workspace_selector,
+            active_workspace_id,
         ],
         api_visibility="private",
     )
@@ -1359,10 +1907,10 @@ with gr.Blocks(
         api_visibility="private",
     )
 
-    # History load
-    history_radio.change(
-        _load_session_into_state,
-        inputs=[history_radio, workspace_selector],
+    # History load (user selection only; failed loads revert history_radio without looping)
+    history_radio.input(
+        _select_history,
+        inputs=[history_radio, workspace_selector, session_id],
         outputs=[
             messages,
             artifacts,
@@ -1374,6 +1922,7 @@ with gr.Blocks(
             pending_image_name,
             history_radio,
             chatbot,
+            cwd,
         ],
         api_visibility="private",
     )
@@ -1446,7 +1995,7 @@ with gr.Blocks(
 
     def _navigation_state(value):
         enabled = value not in {"running", "waiting", "cancelling"}
-        return tuple(gr.update(interactive=enabled) for _ in range(7))
+        return tuple(gr.update(interactive=enabled) for _ in range(11))
 
     status.change(
         _navigation_state,
@@ -1459,6 +2008,10 @@ with gr.Blocks(
             fork_btn,
             create_workspace_btn,
             prompt,
+            rename_chat_btn,
+            delete_chat_btn,
+            restore_chat_btn,
+            deleted_history_dropdown,
         ],
         api_visibility="private",
     )
@@ -1490,7 +2043,7 @@ with gr.Blocks(
         ev.change(
             _refresh_history,
             inputs=[session_id, workspace_selector],
-            outputs=[history_radio],
+            outputs=[history_radio, deleted_history_dropdown],
             api_visibility="private",
         )
 
@@ -1498,7 +2051,7 @@ with gr.Blocks(
     demo.load(
         _refresh_history,
         inputs=[session_id, workspace_selector],
-        outputs=[history_radio],
+        outputs=[history_radio, deleted_history_dropdown],
         api_visibility="private",
     )
 
