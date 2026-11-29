@@ -1,3 +1,4 @@
+from math import ceil, inf, nextafter
 from pathlib import Path
 from typing import Any
 
@@ -98,13 +99,34 @@ class FasterWhisperBackend(TranscriptionBackend):
 
         vad_filter = self.config.vad if "vad_filter" not in kwargs else kwargs["vad_filter"]
 
-        segments, info = self.model.transcribe(
-            str(audio_path),
+        # The batched encoder trims features to a 30-second window.
+        chunk_length = min(self.config.chunk_seconds or 30, 30)
+        pipeline = self.model
+        audio = str(audio_path)
+        clip_options = {}
+        if not vad_filter:
+            from faster_whisper import decode_audio
+
+            sampling_rate = pipeline.model.feature_extractor.sampling_rate
+            audio = decode_audio(audio, sampling_rate=sampling_rate)
+            duration = len(audio) / sampling_rate
+            if duration >= chunk_length:
+                # The pipeline requires explicit clips at this boundary without VAD.
+                # Round the final endpoint up before Faster Whisper converts it to samples.
+                end = nextafter(duration, inf)
+                clip_options["clip_timestamps"] = [
+                    {"start": start, "end": min(start + chunk_length, end)}
+                    for start in range(0, ceil(duration), chunk_length)
+                ]
+
+        segments, info = pipeline.transcribe(
+            audio,
             language=language if language != "auto" else None,
             word_timestamps=word_timestamps,
             vad_filter=vad_filter,
-            chunk_length=self.config.chunk_seconds,
+            chunk_length=chunk_length,
             batch_size=self.config.batch_size,
+            **clip_options,
         )
 
         segments_list = []
