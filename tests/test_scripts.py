@@ -482,7 +482,9 @@ for line in sys.stdin:
         cwd=str(tmp_path),
     )
     assert (await anext(stream))["type"] == "question"
-    assert pending_question("question-run")["question_id"] == "q1"
+    question = pending_question("question-run")
+    assert question is not None
+    assert question["question_id"] == "q1"
     assert not answer_question("question-run", "wrong-id", "B")
     assert not answer_question("question-run", "q1", "  ")
     assert answer_question("question-run", "q1", "Exact custom answer\nλ")

@@ -53,6 +53,15 @@ If you have `just`, `just install` syncs the same dependencies and `just run` st
 
 It runs on `http://localhost:8501` by default.
 
+## Python development checks
+
+From the repository root, run `just check` to run Ruff lint and format checks,
+ty, and pytest. These recipes use Python 3.12 and the locked dependencies,
+including the transcription extra. Run `just format` to apply Ruff formatting.
+
+The native cross-interface pytest case requires the Rust binary at
+`cli/target/debug/alfred` and skips when it is absent.
+
 ## CLI Wrapper Scripts
 
 ```bash

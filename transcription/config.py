@@ -1,5 +1,5 @@
 import os
-from typing import Literal, cast
+from typing import Literal
 
 BackendType = Literal["faster-whisper", "parakeet"]
 
@@ -28,7 +28,7 @@ class TranscriptionConfig:
         if configured_device not in ("cpu", "cuda"):
             msg = "ALFRED_TRANSCRIBE_DEVICE must be cpu or cuda"
             raise ValueError(msg)
-        self.device = cast(DeviceType, configured_device)
+        self.device = configured_device
         self.compute_type = compute_type or ("float16" if self.device == "cuda" else "int8")
         self.language = language or "auto"
         self.word_timestamps = word_timestamps

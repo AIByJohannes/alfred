@@ -15,7 +15,8 @@
 - `just install` bootstraps the environment (uv-managed Python and dependencies).
 - `just run` starts the Gradio workbench with live reload.
 - `just test` runs the test suite.
-- `just check` runs lint, typecheck, and tests.
+- `just check` runs Ruff lint and format checks, ty, and pytest in the uv project environment.
+- `just format` formats Python code with Ruff.
 - `just` lists all available recipes.
 
 ## Coding Style & Naming Conventions

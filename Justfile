@@ -26,16 +26,24 @@ test:
 test-verbose:
     uv run --locked --python 3.12 --extra transcribe pytest -v
 
-# Lint with ruff
+# Lint with Ruff
 lint:
     uv run --locked --python 3.12 --extra transcribe ruff check .
 
-# Type-check with mypy
-typecheck:
-    uv run --locked --python 3.12 --extra transcribe mypy .
+# Format Python code with Ruff
+format:
+    uv run --locked --python 3.12 --extra transcribe ruff format .
 
-# Run lint, typecheck, and tests
-check: lint typecheck test
+# Check Python formatting
+format-check:
+    uv run --locked --python 3.12 --extra transcribe ruff format --check .
+
+# Type-check with ty
+typecheck:
+    uv run --locked --python 3.12 --extra transcribe ty check
+
+# Run lint, formatting, type checking, and tests
+check: lint format-check typecheck test
 
 # ── Cleanup ────────────────────────────────────────────
 

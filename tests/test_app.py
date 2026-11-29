@@ -20,18 +20,21 @@ def test_app_exports_gradio_blocks():
     assert app is demo or app is not None
 
     import gradio as gr
+
     # demo must be (or wrap) a Gradio Blocks interface
     assert isinstance(demo, gr.Blocks) or hasattr(demo, "launch")
 
 
 def test_app_uses_required_theme():
     import app.app as appmod
+
     src = inspect.getsource(appmod)
-    assert 'gr.themes.Monochrome()' in src or 'gr.themes.Base()' in src
+    assert "gr.themes.Monochrome()" in src or "gr.themes.Base()" in src
 
 
 def test_app_has_core_controls():
     import app.app as appmod
+
     src = inspect.getsource(appmod)
 
     # Essential control names / labels must be present in the Gradio UI definition
@@ -59,6 +62,7 @@ def test_app_has_core_controls():
 
 def test_send_prompt_is_async():
     import app.app as appmod
+
     src = inspect.getsource(appmod)
     assert "stream_filesystem_agent" in src
     # There must be an async handler that performs the streaming send
@@ -67,6 +71,7 @@ def test_send_prompt_is_async():
 
 def test_audio_file_transcription_helper():
     import app.app as appmod
+
     src = inspect.getsource(appmod)
     assert "get_transcription_service" in src
     assert "transcribe_file" in src
@@ -165,9 +170,7 @@ def test_no_pyshiny_references_in_tracked_source():
     files_to_scan = [
         f
         for f in files_to_scan
-        if not f.startswith("tests/")
-        and "/tests/" not in f
-        and "test_" not in Path(f).name
+        if not f.startswith("tests/") and "/tests/" not in f and "test_" not in Path(f).name
     ]
 
     forbidden_patterns = [
@@ -663,9 +666,7 @@ def test_history_handles_failed_startup_without_meta(tmp_path, monkeypatch):
                 json.dumps({"role": "user", "content": "First"}),
                 json.dumps({"role": "assistant", "content": "One", "status": "done"}),
                 json.dumps({"role": "user", "content": "Second"}),
-                json.dumps(
-                    {"role": "assistant", "content": "Startup failed", "status": "error"}
-                ),
+                json.dumps({"role": "assistant", "content": "Startup failed", "status": "error"}),
             ]
         )
         + "\n"

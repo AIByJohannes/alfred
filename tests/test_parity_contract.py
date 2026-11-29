@@ -1,8 +1,11 @@
 """Shared deterministic scenarios; these never send a paid model request."""
 
 import json
+from pathlib import Path
 
 import pytest
+
+NATIVE_BINARY = Path(__file__).resolve().parents[1] / "cli/target/debug/alfred"
 
 
 def test_gradio_fork_uses_new_backend_identity_and_workspace(monkeypatch, tmp_path):
@@ -39,6 +42,7 @@ def test_gradio_full_trace_preserves_original_unicode_and_backticks(monkeypatch,
     payload = json.loads(rendered)
     assert payload["raw_events_ndjson"] == raw
     assert json.loads(payload["raw_events_ndjson"])["output"] == output
+    assert path is not None
     assert json.loads(open(path, encoding="utf-8").read()) == payload
 
 
@@ -62,15 +66,15 @@ async def test_gradio_never_displays_non_success_as_done(monkeypatch, tmp_path, 
     assert outputs[-1][3] == expected
 
 
+@pytest.mark.skipif(
+    not NATIVE_BINARY.exists(),
+    reason="Build the Rust CLI for the native cross-interface contract scenario",
+)
 def test_native_backend_fork_reopens_in_gradio_without_a_model_request(tmp_path, monkeypatch):
     import subprocess
-    from pathlib import Path
 
     from app.app import _fork_session, _load_session_into_state
 
-    binary = Path(__file__).resolve().parents[1] / "cli/target/debug/alfred"
-    if not binary.exists():
-        pytest.skip("Build the Rust CLI for the native cross-interface contract scenario")
     model_root = tmp_path / "model-sessions"
     model_root.mkdir(exist_ok=True)
     monkeypatch.setenv("ALFRED_SESSIONS_ROOT", str(model_root))
@@ -83,7 +87,7 @@ def test_native_backend_fork_reopens_in_gradio_without_a_model_request(tmp_path,
     (model_root / "source.jsonl").write_text(original)
 
     def command(group, *args):
-        result = subprocess.run([str(binary), group, *args], capture_output=True, text=True)
+        result = subprocess.run([str(NATIVE_BINARY), group, *args], capture_output=True, text=True)
         payload = json.loads(result.stdout)
         if result.returncode:
             raise RuntimeError(payload["error"])

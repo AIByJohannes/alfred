@@ -11,9 +11,7 @@ FS_AGENT_BACKEND_ALFRED: Literal["alfred-cli"] = "alfred-cli"
 class StreamRequest(BaseModel):
     prompt: str = Field(min_length=1)
     session_id: str | None = None
-    image_base64: str | None = Field(
-        default=None, description="Base64-encoded image attachment"
-    )
+    image_base64: str | None = Field(default=None, description="Base64-encoded image attachment")
 
 
 class FilesystemAgentRequest(StreamRequest):
