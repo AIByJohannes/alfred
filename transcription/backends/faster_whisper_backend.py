@@ -11,14 +11,26 @@ from transcription.types import (
 
 FASTER_WHISPER_AVAILABLE = False
 WhisperModel = None
+BatchedInferencePipeline = None
 
 try:
+    from faster_whisper import BatchedInferencePipeline as _BatchedInferencePipeline
     from faster_whisper import WhisperModel as _WhisperModel
 
     FASTER_WHISPER_AVAILABLE = True
     WhisperModel = _WhisperModel
+    BatchedInferencePipeline = _BatchedInferencePipeline
 except ImportError:
     pass
+
+
+def cuda_available() -> bool:
+    try:
+        from ctranslate2 import get_cuda_device_count
+
+        return bool(get_cuda_device_count())
+    except (ImportError, RuntimeError, OSError):
+        return False
 
 
 class FasterWhisperBackend(TranscriptionBackend):
@@ -32,7 +44,7 @@ class FasterWhisperBackend(TranscriptionBackend):
     def model(self) -> Any:
         if not FASTER_WHISPER_AVAILABLE:
             raise RuntimeError(
-                "faster-whisper not installed. Install with: pip install faster-whisper"
+                "faster-whisper not installed. Install with: uv sync --extra transcribe"
             )
         if self._model is None:
             self._model = self._load_model()
@@ -40,14 +52,15 @@ class FasterWhisperBackend(TranscriptionBackend):
 
     def _load_model(self) -> Any:
         model_size = self._resolve_model_size(self.config.model)
-        if WhisperModel is None:
+        if WhisperModel is None or BatchedInferencePipeline is None:
             raise RuntimeError("faster-whisper not installed")
-        return WhisperModel(
+        model = WhisperModel(
             model_size,
             device=self.config.device,
             compute_type=self.config.compute_type,
             download_root=self.config.cache_dir,
         )
+        return BatchedInferencePipeline(model=model)
 
     def _resolve_model_size(self, model_id: str) -> str:
         """Map model IDs to faster-whisper model sizes."""
@@ -77,7 +90,7 @@ class FasterWhisperBackend(TranscriptionBackend):
     ) -> TranscriptResult:
         if not FASTER_WHISPER_AVAILABLE:
             raise RuntimeError(
-                "faster-whisper not installed. Install with: pip install faster-whisper"
+                "faster-whisper not installed. Install with: uv sync --extra transcribe"
             )
 
         language = language or self.config.language
@@ -90,7 +103,7 @@ class FasterWhisperBackend(TranscriptionBackend):
             language=language if language != "auto" else None,
             word_timestamps=word_timestamps,
             vad_filter=vad_filter,
-            chunk_length_s=self.config.chunk_seconds,
+            chunk_length=self.config.chunk_seconds,
             batch_size=self.config.batch_size,
         )
 
@@ -152,14 +165,12 @@ class FasterWhisperBackend(TranscriptionBackend):
         return FASTER_WHISPER_AVAILABLE
 
     def health_check(self) -> dict[str, Any]:
-        import torch
-
         return {
             "available": self.is_available(),
             "model": self.config.model,
             "device": self.config.device,
             "compute_type": self.config.compute_type,
-            "cuda_available": torch.cuda.is_available(),
+            "cuda_available": cuda_available(),
         }
 
 

@@ -12,7 +12,7 @@
 - `tests/` contains tests.
 
 ## Build, Test, and Development Commands
-- `just install` bootstraps the environment (conda + Python deps).
+- `just install` bootstraps the environment (uv-managed Python and dependencies).
 - `just run` starts the Gradio workbench with live reload.
 - `just test` runs the test suite.
 - `just check` runs lint, typecheck, and tests.

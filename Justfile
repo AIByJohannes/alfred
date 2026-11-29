@@ -1,46 +1,38 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
-conda_env := "alfred-cuda"
-
 default: run
 
 alias dev := run
 
 # ── Environment install ────────────────────────────────
 
-# Update or create the CUDA conda environment
-install-conda:
-    conda env update -f environment.cuda.yml --prune || conda env create -f environment.cuda.yml
-
-# Install Python dependencies (including transcribe extras)
-install-python:
-    conda run -n {{conda_env}} uv sync --active --extra transcribe
-
-install: install-conda install-python
+# Install Python and the project dependencies with uv
+install:
+    uv sync --locked --python 3.12 --extra transcribe
 
 # ── Application ────────────────────────────────────────
 
 # Launch the Gradio workbench with file watching / live reload
 run:
-    conda run -n {{conda_env}} --live-stream uv run --active gradio app/app.py --watch-dirs app
+    uv run --locked --python 3.12 --extra transcribe --env-file .env gradio app/app.py --watch-dirs app
 
 # ── Python checks ──────────────────────────────────────
 
 # Run the test suite
 test:
-    conda run -n {{conda_env}} --live-stream uv run --active pytest -q
+    uv run --locked --python 3.12 --extra transcribe pytest -q
 
 # Run tests with verbose output
 test-verbose:
-    conda run -n {{conda_env}} --live-stream uv run --active pytest -v
+    uv run --locked --python 3.12 --extra transcribe pytest -v
 
 # Lint with ruff
 lint:
-    conda run -n {{conda_env}} --live-stream uv run --active ruff check .
+    uv run --locked --python 3.12 --extra transcribe ruff check .
 
 # Type-check with mypy
 typecheck:
-    conda run -n {{conda_env}} --live-stream uv run --active mypy .
+    uv run --locked --python 3.12 --extra transcribe mypy .
 
 # Run lint, typecheck, and tests
 check: lint typecheck test

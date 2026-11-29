@@ -21,6 +21,10 @@ dependencies = [
 transcribe = [
     "faster-whisper>=1.0.0,<2",
 ]
+cuda = [
+    "nvidia-cublas-cu12>=12,<13; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cudnn-cu12>=9,<10; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 nemo = [
     "nemo-toolkit[asr]>=2.0.0,<3",
 ]

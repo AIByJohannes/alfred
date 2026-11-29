@@ -1,4 +1,5 @@
-from typing import Literal
+import os
+from typing import Literal, cast
 
 BackendType = Literal["faster-whisper", "parakeet"]
 
@@ -23,7 +24,11 @@ class TranscriptionConfig:
     ):
         self.backend = backend or "faster-whisper"
         self.model = model or "openai/whisper-large-v3-turbo"
-        self.device = device or ("cuda" if _has_cuda() else "cpu")
+        configured_device = device or os.getenv("ALFRED_TRANSCRIBE_DEVICE", "cpu")
+        if configured_device not in ("cpu", "cuda"):
+            msg = "ALFRED_TRANSCRIBE_DEVICE must be cpu or cuda"
+            raise ValueError(msg)
+        self.device = cast(DeviceType, configured_device)
         self.compute_type = compute_type or ("float16" if self.device == "cuda" else "int8")
         self.language = language or "auto"
         self.word_timestamps = word_timestamps
@@ -31,12 +36,3 @@ class TranscriptionConfig:
         self.chunk_seconds = chunk_seconds
         self.batch_size = batch_size
         self.cache_dir = cache_dir or ".alfred-runtime/models/transcription"
-
-
-def _has_cuda() -> bool:
-    try:
-        import torch
-
-        return bool(torch.cuda.is_available())
-    except ImportError:
-        return False

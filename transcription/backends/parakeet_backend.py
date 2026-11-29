@@ -22,7 +22,7 @@ class ParakeetBackend(TranscriptionBackend):
         **kwargs: Any,
     ) -> TranscriptResult:
         raise NotImplementedError(
-            "Parakeet backend requires NVIDIA NeMo. Install with: pip install nemo-toolkit['asr']"
+            "Parakeet backend requires NVIDIA NeMo. Install with: uv sync --extra nemo"
         )
 
     def is_available(self) -> bool:

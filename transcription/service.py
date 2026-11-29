@@ -3,7 +3,10 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, cast
 
-from transcription.backends.faster_whisper_backend import get_faster_whisper_backend
+from transcription.backends.faster_whisper_backend import (
+    cuda_available,
+    get_faster_whisper_backend,
+)
 from transcription.config import TranscriptionConfig
 from transcription.types import TranscriptionHealth, TranscriptResult
 
@@ -55,13 +58,14 @@ class TranscriptionService:
                 tmp_path.unlink()
 
     def health(self) -> TranscriptionHealth:
-        cuda_available = False
-        try:
-            import torch
+        has_cuda = cuda_available()
+        if self.config.backend == "parakeet":
+            try:
+                import torch
 
-            cuda_available = torch.cuda.is_available()
-        except ImportError:
-            pass
+                has_cuda = torch.cuda.is_available()
+            except ImportError:
+                has_cuda = False
 
         backend_health: dict[str, Any] = (
             self.backend.health_check() if self._backend else {}
@@ -83,7 +87,7 @@ class TranscriptionService:
             backend=self.config.backend,
             model=self.config.model,
             device=self.config.device,
-            cuda_available=cuda_available,
+            cuda_available=has_cuda,
             faster_whisper_installed=faster_whisper_ok,
             nemo_installed=nemo_ok,
             warnings=backend_health.get("warnings", []),
