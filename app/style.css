@@ -241,7 +241,7 @@ div.column:has(> #main-chat) {
   flex-direction: column !important;
   gap: 0.5rem !important;
   width: 100% !important;
-  max-width: 900px !important;
+  max-width: 840px !important;
   margin: 0 auto !important;
   padding: 0.75rem 1.25rem 1rem !important;
   overflow: hidden !important;
@@ -378,13 +378,31 @@ div.column:has(> #main-chat) {
 /* ── Responsive safeguards ───────────────────────────── */
 
 @media (max-width: 768px) {
+  #sidebar {
+    max-width: 85vw !important;
+  }
+
+  .header-row {
+    padding: 0.35rem 0.75rem !important;
+  }
+
   .chat-center-wrapper {
-    padding: 0.5rem 0.75rem 0.75rem !important;
+    padding: 0.5rem 0.75rem max(0.75rem, env(safe-area-inset-bottom)) !important;
+  }
+
+  .history-radio label {
+    min-height: 40px !important;
   }
 
   .voice-row,
   .toolbar-row {
     flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+  }
+
+  .btn-secondary-custom,
+  .toolbar-file-upload button {
+    min-height: 36px !important;
   }
 }
 

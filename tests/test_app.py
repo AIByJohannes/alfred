@@ -756,3 +756,79 @@ async def test_send_rejects_mixed_valid_and_invalid_attachments(tmp_path, monkey
     assert outputs[-1][3] == "error"
     assert "attachments" in outputs[-1][4].lower()
     assert called is False
+
+
+# ===================== LAUNCH & LAN / AUTH CONFIGURATION =====================
+
+
+def test_launch_config_defaults_to_localhost_without_auth(monkeypatch):
+    for var in (
+        "ALFRED_WEB_HOST",
+        "GRADIO_SERVER_NAME",
+        "ALFRED_WEB_PORT",
+        "GRADIO_SERVER_PORT",
+        "ALFRED_WEB_AUTH",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    from app.app import get_launch_config
+
+    config = get_launch_config()
+    assert config["server_name"] == "127.0.0.1"
+    assert config["server_port"] == 8501
+    assert config["auth"] is None
+    assert config["auth_message"] is None
+    assert config["pwa"] is True
+
+
+def test_launch_config_supports_lan_host_port_and_multi_user_auth(monkeypatch):
+    monkeypatch.setenv("ALFRED_WEB_HOST", "0.0.0.0")
+    monkeypatch.setenv("ALFRED_WEB_PORT", "9001")
+    monkeypatch.setenv("ALFRED_WEB_AUTH", "alice:s3cr:et, bob:pass2")
+
+    from app.app import get_launch_config
+
+    config = get_launch_config()
+    assert config["server_name"] == "0.0.0.0"
+    assert config["server_port"] == 9001
+    assert config["auth"] == [("alice", "s3cr:et"), ("bob", "pass2")]
+    assert config["auth_message"]
+
+
+def test_launch_config_falls_back_to_gradio_env_vars(monkeypatch):
+    for var in ("ALFRED_WEB_HOST", "ALFRED_WEB_PORT", "ALFRED_WEB_AUTH"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GRADIO_SERVER_NAME", "0.0.0.0")
+    monkeypatch.setenv("GRADIO_SERVER_PORT", "8510")
+
+    from app.app import get_launch_config
+
+    config = get_launch_config()
+    assert config["server_name"] == "0.0.0.0"
+    assert config["server_port"] == 8510
+
+
+def test_launch_config_rejects_malformed_auth_and_invalid_port(monkeypatch):
+    import pytest
+
+    from app.app import get_launch_config
+
+    monkeypatch.delenv("ALFRED_WEB_PORT", raising=False)
+    monkeypatch.delenv("GRADIO_SERVER_PORT", raising=False)
+
+    for bad_auth in ("missingcolon", ":nopassuser", "nouser:", "alice:ok,badentry"):
+        monkeypatch.setenv("ALFRED_WEB_AUTH", bad_auth)
+        with pytest.raises(ValueError, match="ALFRED_WEB_AUTH"):
+            get_launch_config()
+
+    monkeypatch.delenv("ALFRED_WEB_AUTH", raising=False)
+    for bad_port in ("not-a-port", "0", "70000"):
+        monkeypatch.setenv("ALFRED_WEB_PORT", bad_port)
+        with pytest.raises(ValueError, match="port"):
+            get_launch_config()
+
+
+def test_mobile_css_keeps_sidebar_bounded_and_safe_area_aware():
+    css = Path("app/style.css").read_text(encoding="utf-8")
+    assert "max-width: 85vw" in css
+    assert "safe-area-inset-bottom" in css

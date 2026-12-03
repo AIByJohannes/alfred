@@ -14,8 +14,10 @@ The Gradio app imports and calls Python wrappers directly; no API proxy is neede
 
 ## Configuration
 
-- Gradio runs on port 8501 by default.
-- Uses `gr.themes.Monochrome()` plus `app/style.css`.
+- Gradio binds to `127.0.0.1:8501` by default when launched via `python app/app.py` (`just serve`).
+- Set `ALFRED_WEB_HOST=0.0.0.0` (or `GRADIO_SERVER_NAME`) and `ALFRED_WEB_PORT` (or `GRADIO_SERVER_PORT`) to expose the workbench on your local network.
+- Set `ALFRED_WEB_AUTH=user:password` (comma-separated for multiple users) to enable Gradio's built-in login gate.
+- Uses `gr.themes.Monochrome()` plus `app/style.css`, with `pwa=True` enabled for phone home-screen installation.
 - Alfred is dark-first: the app sets the documented `?__theme=dark` parameter on
   first load. Removing that parameter (`head` in `app/app.py`) falls back to the
   system light/dark preference.

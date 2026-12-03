@@ -16,6 +16,10 @@ install:
 run:
     uv run --locked --python 3.12 --extra transcribe --env-file .env gradio app/app.py --watch-dirs app
 
+# Launch the Gradio workbench directly (honors ALFRED_WEB_HOST, ALFRED_WEB_PORT, ALFRED_WEB_AUTH)
+serve:
+    uv run --locked --python 3.12 --extra transcribe --env-file .env python app/app.py
+
 # ── Python checks ──────────────────────────────────────
 
 # Run the test suite

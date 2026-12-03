@@ -2,6 +2,8 @@ import asyncio
 import base64
 import html
 import json
+import os
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -1509,6 +1511,7 @@ app = demo
 # the documented `__theme` query parameter, so set that parameter once on load.
 # This avoids hardcoding a palette and keeps native theme variables authoritative.
 _FORCE_DARK_HEAD = """
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <script>
 (function () {
   var url = new URL(window.location.href);
@@ -1520,9 +1523,69 @@ _FORCE_DARK_HEAD = """
 </script>
 """
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _parse_web_auth(raw: str | None) -> list[tuple[str, str]] | None:
+    if raw is None or not raw.strip():
+        return None
+    credentials: list[tuple[str, str]] = []
+    for chunk in raw.replace("\n", ",").split(","):
+        entry = chunk.strip()
+        if not entry:
+            continue
+        if ":" not in entry:
+            msg = "ALFRED_WEB_AUTH entries must be formatted as username:password"
+            raise ValueError(msg)
+        username, password = entry.split(":", 1)
+        username = username.strip()
+        if not username or not password:
+            msg = "ALFRED_WEB_AUTH entries must include non-empty username and password"
+            raise ValueError(msg)
+        credentials.append((username, password))
+    if not credentials:
+        msg = "ALFRED_WEB_AUTH must contain at least one username:password entry"
+        raise ValueError(msg)
+    return credentials
+
+
+def get_launch_config() -> dict[str, Any]:
+    raw_host = os.getenv("ALFRED_WEB_HOST") or os.getenv("GRADIO_SERVER_NAME") or "127.0.0.1"
+    server_name = raw_host.strip() or "127.0.0.1"
+
+    raw_port = os.getenv("ALFRED_WEB_PORT") or os.getenv("GRADIO_SERVER_PORT") or "8501"
+    try:
+        server_port = int(raw_port.strip())
+    except ValueError as error:
+        msg = f"Invalid web port: {raw_port!r}"
+        raise ValueError(msg) from error
+    if not (1 <= server_port <= 65535):
+        msg = f"Web port must be between 1 and 65535, got {server_port}"
+        raise ValueError(msg)
+
+    auth = _parse_web_auth(os.getenv("ALFRED_WEB_AUTH"))
+    return {
+        "server_name": server_name,
+        "server_port": server_port,
+        "auth": auth,
+        "auth_message": "Sign in to access Alfred." if auth else None,
+        "pwa": True,
+    }
+
+
 if __name__ == "__main__":
+    launch_config = get_launch_config()
+    if launch_config["server_name"] not in _LOOPBACK_HOSTS and launch_config["auth"] is None:
+        print(
+            "Warning: Alfred web UI is bound to a non-loopback host without ALFRED_WEB_AUTH.",
+            file=sys.stderr,
+        )
     demo.launch(
-        server_port=8501,
+        server_name=launch_config["server_name"],
+        server_port=launch_config["server_port"],
+        auth=launch_config["auth"],
+        auth_message=launch_config["auth_message"],
+        pwa=launch_config["pwa"],
         theme=gr.themes.Monochrome(),
         css=Path(__file__).parent.joinpath("style.css").read_text(),
         head=_FORCE_DARK_HEAD,
