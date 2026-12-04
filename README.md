@@ -87,8 +87,12 @@ for the full key map and documented differences from Claude Code.
 See [`.env.example`](.env.example) for settings. The most important variables are:
 
 - `OPENROUTER_API_KEY`
+- `OPENROUTER_MODEL` (defaults to `z-ai/glm-5.3-flash`; alternatives: `openai/gpt-6-luna`, `deepseek/deepseek-v4.1-flash`)
+- `OPENROUTER_FALLBACK_MODELS` (optional comma-separated failover order; defaults to the remaining supported models, or `none` to disable)
 - `ALFRED_CLI_BIN`
 - `ALFRED_RUNTIME_ROOT`
+
+Saved model preferences in `~/.config/alfred/config.toml` (`openrouter_model` / `openrouter_fallback_models`) are preserved and can be switched interactively in the TUI with `/model`.
 
 ## Transcription (Audio to Text)
 

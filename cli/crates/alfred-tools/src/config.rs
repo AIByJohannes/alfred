@@ -6,6 +6,10 @@ use tokio::fs;
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
     pub openrouter_api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openrouter_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openrouter_fallback_models: Option<Vec<String>>,
     #[serde(default)]
     pub mcp_servers: Vec<cersei::mcp::McpServerConfig>,
 }
@@ -62,4 +66,44 @@ pub async fn load_system_prompt() -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_without_model_fields_deserializes_with_defaults() {
+        let raw = r#"openrouter_api_key = "test-key""#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert_eq!(config.openrouter_api_key.as_deref(), Some("test-key"));
+        assert!(config.openrouter_model.is_none());
+        assert!(config.openrouter_fallback_models.is_none());
+    }
+
+    #[test]
+    fn model_preferences_round_trip_without_overwriting() {
+        let config = Config {
+            openrouter_api_key: Some("test-key".to_string()),
+            openrouter_model: Some("openai/gpt-6-luna".to_string()),
+            openrouter_fallback_models: Some(vec![
+                "z-ai/glm-5.3-flash".to_string(),
+                "deepseek/deepseek-v4.1-flash".to_string(),
+            ]),
+            mcp_servers: Vec::new(),
+        };
+        let encoded = toml::to_string(&config).unwrap();
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert_eq!(
+            decoded.openrouter_model.as_deref(),
+            Some("openai/gpt-6-luna")
+        );
+        assert_eq!(
+            decoded.openrouter_fallback_models,
+            Some(vec![
+                "z-ai/glm-5.3-flash".to_string(),
+                "deepseek/deepseek-v4.1-flash".to_string(),
+            ])
+        );
+    }
 }

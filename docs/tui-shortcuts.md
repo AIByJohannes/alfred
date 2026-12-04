@@ -20,6 +20,7 @@ cannot be matched is listed explicitly instead of being silently ignored.
 
 ## Slash commands
 
+- `/model [id|alias|reset]` shows the active OpenRouter model and fallback chain, switches and saves the preferred model (`glm`, `luna`, `deepseek`, or any OpenRouter model ID), or resets to default.
 - `/skills` lists bundled, project, and user skills.
 - `/<skill> [args]` runs a skill directly. Tab completion fills the name.
 - `/new` starts a fresh conversation while keeping the system prompt.

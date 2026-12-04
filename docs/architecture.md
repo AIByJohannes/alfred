@@ -88,9 +88,9 @@ The Python filesystem-agent wrapper launches `alfred acp`, sends the session and
 
 ### Rust CLI binary (`cli/`)
 
-- `alfred` — TUI (default)
-- `alfred run --jsonl --prompt <text> --session-id <id>` — scriptable agent execution (cwd and session id optional)
-- `alfred acp` — ACP stdio transport used by the Python workbench bridge
+- `alfred` — TUI (default; use `/model` to view or switch models)
+- `alfred run --jsonl --prompt <text> [--model <id|alias>] [--session-id <id>]` — scriptable agent execution (cwd, model, and session id optional)
+- `alfred acp` — ACP stdio transport used by the Python workbench bridge (optional `model` field on `session.start`)
 
 ## Context and Skills
 
@@ -116,12 +116,13 @@ args = ["mcp", "serve"]
 
 ## Environment Variables
 
-| Variable               | Default                              | Purpose                                      |
-|------------------------|--------------------------------------|----------------------------------------------|
-| `ALFRED_CLI_BIN`       | auto-resolve from `cli/target/`      | Path to `alfred` binary                      |
-| `ALFRED_RUNTIME_ROOT`  | `.alfred-runtime`                    | Root for all session/event storage           |
-| `OPENROUTER_API_KEY`   | *(required)*                         | LLM provider key                             |
-| `OPENROUTER_MODEL`     | `google/gemini-3.5-flash`            | OpenRouter model used by the Rust CLI        |
+| Variable                     | Default                                             | Purpose                                                                      |
+|------------------------------|-----------------------------------------------------|------------------------------------------------------------------------------|
+| `ALFRED_CLI_BIN`             | auto-resolve from `cli/target/`                     | Path to `alfred` binary                                                      |
+| `ALFRED_RUNTIME_ROOT`        | `.alfred-runtime`                                   | Root for all session/event storage                                           |
+| `OPENROUTER_API_KEY`         | *(required)*                                        | LLM provider key                                                             |
+| `OPENROUTER_MODEL`           | `z-ai/glm-5.3-flash`                                | Primary OpenRouter chat model (overrides `~/.config/alfred/config.toml`)     |
+| `OPENROUTER_FALLBACK_MODELS` | remaining supported models (`gpt-6-luna`, `v4.1`)   | Comma-separated fallback models (`none` disables failover)                   |
 
 ## Desktop parity contracts
 

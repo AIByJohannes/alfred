@@ -20,6 +20,8 @@ enum AcpClientMessage {
         cwd: Option<String>,
         #[serde(default = "default_workspace")]
         workspace_id: String,
+        #[serde(default)]
+        model: Option<String>,
     },
     #[serde(rename = "prompt.send")]
     PromptSend {
@@ -181,7 +183,7 @@ async fn serve(reader: impl tokio::io::AsyncBufRead + Unpin, api_key: String) ->
                     _ if running.is_some() => {
                         AcpServerEvent::State { status: "busy".into() }.emit();
                     }
-                    AcpClientMessage::SessionStart { session_id, cwd, workspace_id } => {
+                    AcpClientMessage::SessionStart { session_id, cwd, workspace_id, model } => {
                         if !crate::memory::valid_id(&session_id) {
                             AcpServerEvent::Error {
                                 message: "Invalid session identity".into(), exit_code: None,
@@ -205,7 +207,13 @@ async fn serve(reader: impl tokio::io::AsyncBufRead + Unpin, api_key: String) ->
                             backend: "alfred-cli".into(), transport: "acp".into(),
                             version: ACP_VERSION.into(),
                         }.emit();
-                        session = Some(ActiveSession { session_id, cwd: resolved_cwd, api_key: api_key.clone(), workspace_id });
+                        session = Some(ActiveSession {
+                            session_id,
+                            cwd: resolved_cwd,
+                            api_key: api_key.clone(),
+                            workspace_id,
+                            model,
+                        });
                     }
                     AcpClientMessage::PromptSend { prompt, images } => {
                         if let Some(session) = session.clone() {
@@ -256,6 +264,7 @@ struct ActiveSession {
     cwd: PathBuf,
     api_key: String,
     workspace_id: String,
+    model: Option<String>,
 }
 
 async fn run_agent_loop(
@@ -284,18 +293,18 @@ async fn run_agent_loop(
         .await
         .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
 
-    let (provider, resolved_model) =
-        match cersei::provider::router::from_model_string(&openrouter_model()) {
-            Ok(provider) => provider,
-            Err(e) => {
-                AcpServerEvent::Error {
-                    message: format!("Failed to initialize provider: {e}"),
-                    exit_code: None,
-                }
-                .emit();
-                return RunOutcome::Failed;
+    let model_plan = crate::models::resolve_runtime_model_plan(session.model.as_deref(), &config);
+    let (provider, resolved_model) = match crate::models::build_provider(&model_plan) {
+        Ok(provider) => provider,
+        Err(e) => {
+            AcpServerEvent::Error {
+                message: format!("Failed to initialize provider: {e}"),
+                exit_code: None,
             }
-        };
+            .emit();
+            return RunOutcome::Failed;
+        }
+    };
 
     let (db_path, sessions_dir) = memory_paths();
     let memory = match crate::memory::AlfredMemory::open_scoped(
@@ -414,19 +423,6 @@ async fn run_agent_loop(
     }
 }
 
-fn openrouter_model() -> String {
-    let model = std::env::var("OPENROUTER_MODEL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "google/gemini-3.5-flash".to_string());
-
-    if model.starts_with("openrouter/") {
-        model
-    } else {
-        format!("openrouter/{model}")
-    }
-}
-
 fn memory_paths() -> (PathBuf, PathBuf) {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     let alfred_config_dir = PathBuf::from(home).join(".config").join("alfred");
@@ -467,6 +463,27 @@ mod tests {
                 assert_eq!(images[0].data, "YWJj");
             }
             _ => panic!("expected prompt.send"),
+        }
+    }
+
+    #[test]
+    fn session_start_accepts_optional_model() {
+        let without_model: AcpClientMessage =
+            serde_json::from_str(r#"{"type":"session.start","session_id":"s1"}"#).unwrap();
+        match without_model {
+            AcpClientMessage::SessionStart { model, .. } => assert!(model.is_none()),
+            _ => panic!("expected session.start"),
+        }
+
+        let with_model: AcpClientMessage = serde_json::from_str(
+            r#"{"type":"session.start","session_id":"s2","model":"openai/gpt-6-luna"}"#,
+        )
+        .unwrap();
+        match with_model {
+            AcpClientMessage::SessionStart { model, .. } => {
+                assert_eq!(model.as_deref(), Some("openai/gpt-6-luna"));
+            }
+            _ => panic!("expected session.start"),
         }
     }
 }

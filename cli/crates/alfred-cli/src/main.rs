@@ -31,6 +31,7 @@ mod history;
 mod markdown;
 mod mcp_bridge;
 mod memory;
+mod models;
 mod tui;
 
 use tui::{ONEDARK_BG, ONEDARK_BLUE, ONEDARK_FG, ONEDARK_GREEN, ONEDARK_RED};
@@ -102,6 +103,7 @@ struct App {
     images: Vec<acp::AcpImage>,
     questions: Option<std::sync::Arc<clarification::Clarifications>>,
     pending_question: Option<clarification::Question>,
+    model_override: Option<String>,
 }
 
 impl App {
@@ -148,6 +150,7 @@ impl App {
             images: Vec::new(),
             questions: None,
             pending_question: None,
+            model_override: None,
         }
     }
 
@@ -384,6 +387,7 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     ("delete", "Hide this conversation (recoverable)"),
     ("restore", "Restore a deleted conversation by ID"),
     ("trace", "Inspect exact model/tool payloads"),
+    ("model", "Show or switch the active OpenRouter model"),
     ("skills", "List available skills"),
     ("help", "Show commands and keyboard shortcuts"),
     ("new", "Start a fresh conversation"),
@@ -503,6 +507,7 @@ fn help_text() -> String {
         "  /rename <title>      rename the current conversation".to_string(),
         "  /delete              hide the current chat; /restore <id> recovers it".to_string(),
         "  /trace [id]          inspect full model/tool payloads".to_string(),
+        "  /model [id|alias]    show or switch the active OpenRouter model".to_string(),
         "  /new                 start a fresh conversation".to_string(),
         "  /help                show this help".to_string(),
         "  /quit                exit Alfred".to_string(),
@@ -575,6 +580,7 @@ fn send_prompt(app: &mut App, visible: String, prompt: String, tx: &mpsc::Sender
         prompt,
         tx: tx.clone(),
         api_key: key,
+        model: app.model_override.clone(),
         run_id,
         cancel_token: token,
     });
@@ -695,6 +701,65 @@ fn load_image(path: &Path) -> Result<acp::AcpImage> {
         media_type: media_type.into(),
         data: base64::engine::general_purpose::STANDARD.encode(data),
     })
+}
+
+async fn handle_model_submit(app: &mut App, content: &str) -> bool {
+    if !content.starts_with('/') {
+        return false;
+    }
+    let command = content.trim_start_matches('/');
+    let (name, args) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    if !name.eq_ignore_ascii_case("model") {
+        return false;
+    }
+
+    let args = args.trim();
+    let env_override = env::var("OPENROUTER_MODEL").ok();
+
+    if args.is_empty() {
+        let plan = models::resolve_runtime_model_plan(app.model_override.as_deref(), &app.config);
+        app.push_notice(models::format_model_summary(&plan, env_override.as_deref()));
+        app.input.clear();
+        return true;
+    }
+
+    if args.eq_ignore_ascii_case("reset") {
+        app.config.openrouter_model = None;
+        app.model_override = None;
+        let save_note = match app.config.save().await {
+            Ok(()) => "Cleared saved model preference.".to_string(),
+            Err(error) => format!("Cleared in-session model, but failed to save config: {error}"),
+        };
+        let plan = models::resolve_runtime_model_plan(None, &app.config);
+        app.push_notice(format!(
+            "{save_note}\n\n{}",
+            models::format_model_summary(&plan, env_override.as_deref())
+        ));
+        app.input.clear();
+        return true;
+    }
+
+    let Some(resolved) = models::resolve_model_input(args) else {
+        app.push_notice("Usage: /model <id|alias> | /model reset");
+        app.input.clear();
+        return true;
+    };
+
+    app.config.openrouter_model = Some(resolved.clone());
+    app.model_override = Some(resolved.clone());
+    let save_note = match app.config.save().await {
+        Ok(()) => format!("Saved model preference: {resolved}"),
+        Err(error) => format!("Switched model for this session ({resolved}), but failed to save config: {error}"),
+    };
+    let plan = models::resolve_runtime_model_plan(app.model_override.as_deref(), &app.config);
+    app.push_notice(format!(
+        "{save_note}\n\n{}",
+        models::format_model_summary(&plan, env_override.as_deref())
+    ));
+    app.input.clear();
+    true
 }
 
 async fn handle_history_submit(app: &mut App, content: &str) -> bool {
@@ -909,19 +974,6 @@ fn print_json_event(event_type: &str, fields: &[(&str, &str)]) {
     println!("{}", serde_json::Value::Object(map));
 }
 
-fn openrouter_model() -> String {
-    let model = std::env::var("OPENROUTER_MODEL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "google/gemini-3.5-flash".to_string());
-
-    if model.starts_with("openrouter/") {
-        model
-    } else {
-        format!("openrouter/{model}")
-    }
-}
-
 fn memory_paths() -> (PathBuf, PathBuf) {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     let alfred_config_dir = PathBuf::from(home).join(".config").join("alfred");
@@ -935,6 +987,7 @@ async fn run_json_mode(
     prompt: &str,
     cwd: Option<PathBuf>,
     session_id: Option<String>,
+    model: Option<String>,
 ) -> Result<()> {
     let config = Config::load().await.unwrap_or_default();
     let api_key = match env::var("OPENROUTER_API_KEY")
@@ -953,20 +1006,20 @@ async fn run_json_mode(
         .await
         .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
 
-    let (provider, resolved_model) =
-        match cersei::provider::router::from_model_string(&openrouter_model()) {
-            Ok(provider) => provider,
-            Err(e) => {
-                eprintln!(
-                    "{}",
-                    serde_json::json!({
-                        "type": "error",
-                        "message": format!("Failed to initialize provider: {e}"),
-                    })
-                );
-                std::process::exit(1);
-            }
-        };
+    let model_plan = models::resolve_runtime_model_plan(model.as_deref(), &config);
+    let (provider, resolved_model) = match models::build_provider(&model_plan) {
+        Ok(provider) => provider,
+        Err(e) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "type": "error",
+                    "message": format!("Failed to initialize provider: {e}"),
+                })
+            );
+            std::process::exit(1);
+        }
+    };
 
     let (db_path, sessions_dir) = memory_paths();
     let memory = match memory::AlfredMemory::open(&db_path, &sessions_dir) {
@@ -1128,6 +1181,7 @@ async fn main() -> Result<()> {
         let mut prompt: Option<String> = None;
         let mut cwd: Option<PathBuf> = None;
         let mut session_id: Option<String> = None;
+        let mut model: Option<String> = None;
         let mut i = 2;
         while i < args.len() {
             match args[i].as_str() {
@@ -1147,6 +1201,10 @@ async fn main() -> Result<()> {
                     session_id = Some(args[i + 1].clone());
                     i += 1;
                 }
+                "--model" if i + 1 < args.len() => {
+                    model = Some(args[i + 1].clone());
+                    i += 1;
+                }
                 _ => {}
             }
             i += 1;
@@ -1155,7 +1213,7 @@ async fn main() -> Result<()> {
             if let Some(ref dir) = cwd {
                 std::env::set_current_dir(dir)?;
             }
-            return run_json_mode(&p, cwd, session_id).await;
+            return run_json_mode(&p, cwd, session_id, model).await;
         }
     }
 
@@ -1343,6 +1401,9 @@ async fn main() -> Result<()> {
                             app.input.clear();
                         }
                         AppMode::Chat => {
+                            if handle_model_submit(&mut app, &content).await {
+                                continue;
+                            }
                             if handle_history_submit(&mut app, &content).await {
                                 continue;
                             }
@@ -1505,6 +1566,7 @@ struct AgentRun {
     prompt: String,
     tx: mpsc::Sender<AppEvent>,
     api_key: String,
+    model: Option<String>,
     run_id: u64,
     cancel_token: CancellationToken,
 }
@@ -1519,6 +1581,7 @@ fn spawn_agent(run: AgentRun) {
         prompt,
         tx,
         api_key,
+        model,
         run_id,
         cancel_token,
     } = run;
@@ -1538,19 +1601,19 @@ fn spawn_agent(run: AgentRun) {
         env::set_var("OPENROUTER_API_KEY", &api_key);
         let config = Config::load().await.unwrap_or_default();
 
-        let (provider, resolved_model) =
-            match cersei::provider::router::from_model_string(&openrouter_model()) {
-                Ok(provider) => provider,
-                Err(e) => {
-                    let _ = tx
-                        .send(AppEvent::AgentError {
-                            run_id,
-                            message: e.to_string(),
-                        })
-                        .await;
-                    return;
-                }
-            };
+        let model_plan = models::resolve_runtime_model_plan(model.as_deref(), &config);
+        let (provider, resolved_model) = match models::build_provider(&model_plan) {
+            Ok(provider) => provider,
+            Err(e) => {
+                let _ = tx
+                    .send(AppEvent::AgentError {
+                        run_id,
+                        message: e.to_string(),
+                    })
+                    .await;
+                return;
+            }
+        };
 
         let (db_path, sessions_dir) = memory_paths();
         let memory = match memory::AlfredMemory::open_scoped(&db_path, &sessions_dir, &workspace_id)
@@ -1755,6 +1818,7 @@ mod tests {
             images: Vec::new(),
             questions: None,
             pending_question: None,
+            model_override: None,
         }
     }
 
@@ -1876,5 +1940,19 @@ mod tests {
         assert_eq!(handled, Some(false));
         assert!(app.active_run.is_none());
         assert!(app.messages[1].content.contains("Unknown command"));
+    }
+
+    #[tokio::test]
+    async fn model_command_lists_supported_models_and_active_plan() {
+        let mut app = test_app(Vec::new());
+        let suggestions = slash_suggestions("/mo", &[]);
+        assert!(suggestions.iter().any(|item| item.starts_with("/model")));
+
+        let handled = handle_model_submit(&mut app, "/model").await;
+        assert!(handled);
+        let notice = &app.messages.last().unwrap().content;
+        assert!(notice.contains("z-ai/glm-5.3-flash"));
+        assert!(notice.contains("openai/gpt-6-luna"));
+        assert!(notice.contains("deepseek/deepseek-v4.1-flash"));
     }
 }
