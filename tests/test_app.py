@@ -1213,3 +1213,53 @@ async def test_recoverable_tool_error_keeps_run_active_and_blocks_chat_switch(
         _clear_state("Session ready.", "general", "s-tool-err", "running")
     with pytest.raises(gr.Error, match="still running"):
         _fork_session([], [], "general", "s-tool-err", "running")
+
+
+def test_switching_history_keeps_drafts_and_attachments_with_original_chat(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.app import _load_session_into_state
+
+    chat_a = _write_session(tmp_path, "20261204T100000Z-chat-a", "Chat A")
+    (chat_a / "messages.ndjson").write_text(
+        json.dumps({"role": "user", "content": "Chat A"}) + "\n"
+    )
+    chat_b = _write_session(tmp_path, "20261204T110000Z-chat-b", "Chat B")
+    (chat_b / "messages.ndjson").write_text(
+        json.dumps({"role": "user", "content": "Chat B"}) + "\n"
+    )
+    attachment = tmp_path / "draft.png"
+    attachment.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    # Switching A -> B clears B's composer and stashes A's draft (text + attachment) under A.
+    loaded_b = _load_session_into_state(
+        "20261204T110000Z-chat-b",
+        "general",
+        current_sid="20261204T100000Z-chat-a",
+        current_status="idle",
+        current_prompt={"text": "Draft meant for A", "files": [str(attachment)]},
+        drafts={},
+    )
+    prompt_update_b = loaded_b[10]
+    drafts_after_b = loaded_b[11]
+    assert prompt_update_b["value"] == {"text": "", "files": []}
+    assert drafts_after_b == {
+        "20261204T100000Z-chat-a": {
+            "text": "Draft meant for A",
+            "files": [str(attachment)],
+        }
+    }
+
+    # Switching B -> A restores A's draft and pops it so submitting won't resurrect it later.
+    loaded_a = _load_session_into_state(
+        "20261204T100000Z-chat-a",
+        "general",
+        current_sid="20261204T110000Z-chat-b",
+        current_status="idle",
+        current_prompt={"text": "", "files": []},
+        drafts=drafts_after_b,
+    )
+    assert loaded_a[10]["value"] == {
+        "text": "Draft meant for A",
+        "files": [str(attachment)],
+    }
+    assert loaded_a[11] == {}

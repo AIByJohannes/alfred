@@ -249,6 +249,47 @@ def _build_history_choices(
 
 
 _ACTIVE_RUN_STATUSES = frozenset({"running", "waiting", "cancelling"})
+_NEW_CHAT_DRAFT_KEY = "__new__"
+_LOAD_SESSION_OUTPUT_COUNT = 12
+
+
+def _draft_key(sid: str | None) -> str:
+    return sid or _NEW_CHAT_DRAFT_KEY
+
+
+def _normalize_draft(payload: Any) -> dict[str, Any]:
+    text, raw_files = _parse_prompt_payload(payload)
+    files: list[str] = []
+    for entry in raw_files:
+        path = _attachment_path(entry)
+        if path is not None and path.exists():
+            files.append(str(path))
+    return {"text": text, "files": files}
+
+
+def _store_draft(
+    drafts: dict[str, dict[str, Any]] | None,
+    sid: str | None,
+    payload: Any,
+) -> dict[str, dict[str, Any]]:
+    updated = dict(drafts or {})
+    normalized = _normalize_draft(payload)
+    key = _draft_key(sid)
+    if normalized["text"] or normalized["files"]:
+        updated[key] = normalized
+    else:
+        updated.pop(key, None)
+    return updated
+
+
+def _pop_draft(
+    drafts: dict[str, dict[str, Any]],
+    sid: str | None,
+) -> dict[str, Any]:
+    saved = drafts.pop(_draft_key(sid), None)
+    if not saved:
+        return {"text": "", "files": []}
+    return _normalize_draft(saved)
 
 
 def _load_session_into_state(
@@ -256,9 +297,11 @@ def _load_session_into_state(
     workspace_id: str = DEFAULT_WORKSPACE_ID,
     current_sid: str | None = None,
     current_status: str | None = None,
+    current_prompt: Any = None,
+    drafts: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[Any, ...]:
     if not sid or current_status in _ACTIVE_RUN_STATUSES or is_run_active(current_sid):
-        return tuple(gr.skip() for _ in range(10))
+        return tuple(gr.skip() for _ in range(_LOAD_SESSION_OUTPUT_COUNT))
     if not all(char.isascii() and (char.isalnum() or char in "-_") for char in sid):
         raise gr.Error("Invalid session identity")
     session_dir = get_sessions_root() / sid
@@ -278,6 +321,8 @@ def _load_session_into_state(
                 if message.get("role") != "system"
                 and (rendered := _backend_message(message)) is not None
             ]
+            updated_drafts = _store_draft(drafts, current_sid, current_prompt)
+            restored_draft = _pop_draft(updated_drafts, sid)
             return (
                 loaded,
                 [],
@@ -289,6 +334,8 @@ def _load_session_into_state(
                 None,
                 gr.update(value=sid),
                 loaded,
+                gr.update(value=restored_draft),
+                updated_drafts,
             )
         raise gr.Error("Conversation could not be loaded; previous selection is preserved.")
 
@@ -443,6 +490,8 @@ def _load_session_into_state(
         new_msgs = _insert_tool_activity(new_msgs, _tool_messages_from_events(events))
 
     choices, _ = _build_history_choices(sid, workspace_id)
+    updated_drafts = _store_draft(drafts, current_sid, current_prompt)
+    restored_draft = _pop_draft(updated_drafts, sid)
     return (
         new_msgs,
         new_artifacts,
@@ -454,6 +503,8 @@ def _load_session_into_state(
         None,
         gr.update(choices=choices, value=sid),
         new_msgs,
+        gr.update(value=restored_draft),
+        updated_drafts,
     )
 
 
@@ -1134,9 +1185,19 @@ def _clear_state(
     workspace_id: str = DEFAULT_WORKSPACE_ID,
     current_sid: str | None = None,
     current_status: str | None = None,
+    current_prompt: Any = None,
+    drafts: dict[str, dict[str, Any]] | None = None,
+    *,
+    preserve_draft: bool = True,
 ):
     if current_status in _ACTIVE_RUN_STATUSES or is_run_active(current_sid):
         raise gr.Error("This conversation is still running. Press Stop before switching chats.")
+    updated_drafts = dict(drafts or {})
+    if preserve_draft and current_sid:
+        updated_drafts = _store_draft(updated_drafts, current_sid, current_prompt)
+    elif current_sid:
+        updated_drafts.pop(current_sid, None)
+    updated_drafts.pop(_NEW_CHAT_DRAFT_KEY, None)
     choices, _ = _build_history_choices(None, workspace_id)
     return (
         [],
@@ -1149,6 +1210,7 @@ def _clear_state(
         None,
         gr.update(value={"text": "", "files": []}),
         gr.update(choices=choices, value=None),
+        updated_drafts,
         [],
     )
 
@@ -1159,6 +1221,8 @@ def _fork_session(
     workspace_id: str,
     source_sid: str | None = None,
     current_status: str | None = None,
+    current_prompt: Any = None,
+    drafts: dict[str, dict[str, Any]] | None = None,
 ):
     if current_status in _ACTIVE_RUN_STATUSES or is_run_active(source_sid):
         raise gr.Error("This conversation is still running. Press Stop before forking.")
@@ -1169,6 +1233,9 @@ def _fork_session(
         except (RuntimeError, OSError, ValueError) as error:
             raise gr.Error(f"Fork failed; source conversation preserved: {error}") from error
         _add_session_to_workspace(workspace_id, fork_sid)
+    updated_drafts = (
+        _store_draft(drafts, source_sid, current_prompt) if source_sid else dict(drafts or {})
+    )
     choices, _ = _build_history_choices(fork_sid, workspace_id)
     return (
         current_msgs,
@@ -1181,6 +1248,7 @@ def _fork_session(
         None,
         gr.update(value={"text": "", "files": []}),
         gr.update(choices=choices, value=fork_sid),
+        updated_drafts,
         current_msgs,
     )
 
@@ -1226,6 +1294,7 @@ with gr.Blocks(
     resolved_backend = gr.State(None)
     pending_image = gr.State(None)
     pending_image_name = gr.State(None)
+    drafts = gr.State({})
 
     with gr.Sidebar(width=280, position="left", open=False, elem_id="sidebar"):
         gr.Markdown("## A.L.F.R.E.D.", elem_id="brand")
@@ -1507,10 +1576,10 @@ with gr.Blocks(
         api_visibility="private",
     )
     workspace_selector.change(
-        lambda workspace_id, sid, run_status: _clear_state(
-            "Workspace ready.", workspace_id, sid, run_status
+        lambda workspace_id, sid, run_status, current_prompt, current_drafts: _clear_state(
+            "Workspace ready.", workspace_id, sid, run_status, current_prompt, current_drafts
         ),
-        inputs=[workspace_selector, session_id, status],
+        inputs=[workspace_selector, session_id, status, prompt, drafts],
         outputs=[
             messages,
             session_id,
@@ -1522,6 +1591,7 @@ with gr.Blocks(
             pending_image_name,
             prompt,
             history_radio,
+            drafts,
             chatbot,
         ],
         api_visibility="private",
@@ -1530,10 +1600,10 @@ with gr.Blocks(
     # New / Clear
     for new_btn in (new_session_btn, header_new_btn):
         new_btn.click(
-            lambda workspace_id, sid, run_status: _clear_state(
-                "Session ready.", workspace_id, sid, run_status
+            lambda workspace_id, sid, run_status, current_prompt, current_drafts: _clear_state(
+                "Session ready.", workspace_id, sid, run_status, current_prompt, current_drafts
             ),
-            inputs=[workspace_selector, session_id, status],
+            inputs=[workspace_selector, session_id, status, prompt, drafts],
             outputs=[
                 messages,
                 session_id,
@@ -1545,15 +1615,22 @@ with gr.Blocks(
                 pending_image_name,
                 prompt,
                 history_radio,
+                drafts,
                 chatbot,
             ],
             api_visibility="private",
         )
     clear_btn.click(
-        lambda workspace_id, sid, run_status: _clear_state(
-            "Workbench cleared.", workspace_id, sid, run_status
+        lambda workspace_id, sid, run_status, current_prompt, current_drafts: _clear_state(
+            "Workbench cleared.",
+            workspace_id,
+            sid,
+            run_status,
+            current_prompt,
+            current_drafts,
+            preserve_draft=False,
         ),
-        inputs=[workspace_selector, session_id, status],
+        inputs=[workspace_selector, session_id, status, prompt, drafts],
         outputs=[
             messages,
             session_id,
@@ -1565,13 +1642,14 @@ with gr.Blocks(
             pending_image_name,
             prompt,
             history_radio,
+            drafts,
             chatbot,
         ],
         api_visibility="private",
     )
     fork_btn.click(
         _fork_session,
-        inputs=[messages, artifacts, workspace_selector, session_id, status],
+        inputs=[messages, artifacts, workspace_selector, session_id, status, prompt, drafts],
         outputs=[
             messages,
             session_id,
@@ -1583,6 +1661,7 @@ with gr.Blocks(
             pending_image_name,
             prompt,
             history_radio,
+            drafts,
             chatbot,
         ],
         api_visibility="private",
@@ -1591,7 +1670,7 @@ with gr.Blocks(
     # History load (user-initiated only; programmatic updates during streaming must not reset state)
     history_radio.input(
         _load_session_into_state,
-        inputs=[history_radio, workspace_selector, session_id, status],
+        inputs=[history_radio, workspace_selector, session_id, status, prompt, drafts],
         outputs=[
             messages,
             artifacts,
@@ -1603,6 +1682,8 @@ with gr.Blocks(
             pending_image_name,
             history_radio,
             chatbot,
+            prompt,
+            drafts,
         ],
         api_visibility="private",
     )
