@@ -3,6 +3,7 @@ import base64
 import html
 import json
 import os
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -500,6 +501,8 @@ def _load_session_into_state(
             )
         new_msgs = _insert_tool_activity(new_msgs, _tool_messages_from_events(events))
 
+    new_msgs = _merge_backend_and_local_messages(backend_messages, new_msgs)
+
     choices, _ = _build_history_choices(sid, workspace_id)
     updated_drafts = _store_draft(drafts, current_sid, current_prompt)
     restored_draft = _pop_draft(updated_drafts, sid)
@@ -567,6 +570,113 @@ def _backend_message(message: dict) -> dict | None:
     if not content:
         return None
     return {"role": "user" if role == "user" else "assistant", "content": str(content)}
+
+
+_IMAGE_MARKDOWN_RE = re.compile(r"!\[image\]\(data:[^)]+\)\s*")
+
+
+def _normalize_turn_text(text: str) -> str:
+    cleaned = _IMAGE_MARKDOWN_RE.sub("", str(text or ""))
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _group_messages_into_turns(messages: list[dict]) -> list[dict[str, Any]]:
+    turns: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for msg in messages:
+        role = msg.get("role")
+        content = str(msg.get("content", ""))
+        if role == "user":
+            text = _normalize_turn_text(content)
+            # ACP stores image-only user blocks right before the text user prompt.
+            if (
+                current is not None
+                and not current["user_text"]
+                and all(m.get("role") == "user" for m in current["messages"])
+            ):
+                current["messages"].append(msg)
+                current["user_text"] = text
+            else:
+                current = {
+                    "messages": [msg],
+                    "user_text": text,
+                    "assistant_parts": [],
+                }
+                turns.append(current)
+        else:
+            if current is None:
+                current = {
+                    "messages": [msg],
+                    "user_text": "",
+                    "assistant_parts": [],
+                }
+                turns.append(current)
+            else:
+                current["messages"].append(msg)
+            if msg.get("kind") != "tool":
+                part = _normalize_turn_text(content)
+                if part:
+                    current["assistant_parts"].append(part)
+    for turn in turns:
+        turn["assistant_text"] = " ".join(turn["assistant_parts"]).strip()
+    return turns
+
+
+def _turns_match(backend_turn: dict[str, Any], local_turn: dict[str, Any]) -> bool:
+    b_user = str(backend_turn["user_text"])
+    l_user = str(local_turn["user_text"])
+    if not b_user or b_user != l_user:
+        return False
+    b_asst = str(backend_turn["assistant_text"])
+    l_asst = str(local_turn["assistant_text"])
+    if b_asst and l_asst:
+        return b_asst == l_asst
+    return True
+
+
+def _merge_backend_and_local_messages(
+    backend_messages: list[dict] | None,
+    local_messages: list[dict],
+) -> list[dict]:
+    if not backend_messages:
+        return local_messages
+    rendered_backend = [
+        rendered
+        for message in backend_messages
+        if message.get("role") != "system" and (rendered := _backend_message(message)) is not None
+    ]
+    if not rendered_backend:
+        return local_messages
+    if not local_messages:
+        return rendered_backend
+
+    backend_turns = _group_messages_into_turns(rendered_backend)
+    local_turns = _group_messages_into_turns(local_messages)
+
+    matched: dict[int, int] = {}
+    unmatched_local: list[int] = []
+    search_end = len(backend_turns) - 1
+    for li in range(len(local_turns) - 1, -1, -1):
+        found = None
+        for bi in range(search_end, -1, -1):
+            if _turns_match(backend_turns[bi], local_turns[li]):
+                found = bi
+                break
+        if found is not None:
+            matched[found] = li
+            search_end = found - 1
+        else:
+            unmatched_local.append(li)
+
+    merged: list[dict] = []
+    for bi, turn in enumerate(backend_turns):
+        if bi in matched:
+            merged.extend(local_turns[matched[bi]]["messages"])
+        else:
+            merged.extend(turn["messages"])
+    for li in reversed(unmatched_local):
+        merged.extend(local_turns[li]["messages"])
+    return merged
 
 
 def _parse_prompt_payload(payload: Any) -> tuple[str, list]:

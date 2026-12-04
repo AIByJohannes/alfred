@@ -104,3 +104,35 @@ def test_native_backend_fork_reopens_in_gradio_without_a_model_request(tmp_path,
     reopened = _load_session_into_state(target)
     assert [item["content"] for item in reopened[0]] == [item["content"] for item in messages]
     assert (model_root / "source.jsonl").read_text() == original
+
+    # Simulate a Web follow-up turn on the fork: both backend history and local runtime logs grow.
+    local_dir = tmp_path / "runtime" / "sessions" / target
+    local_dir.mkdir(parents=True, exist_ok=True)
+    (local_dir / "request.json").write_text(json.dumps({"prompt": "Name the color"}))
+    (local_dir / "messages.ndjson").write_text(
+        json.dumps({"role": "user", "content": "Name the color"})
+        + "\n"
+        + json.dumps({"role": "assistant", "content": "Violet", "status": "done"})
+        + "\n"
+    )
+    (local_dir / "events.ndjson").write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "meta", "session_id": target}),
+                json.dumps({"type": "delta", "content": "Violet"}),
+                json.dumps({"type": "done", "result": "completed"}),
+            ]
+        )
+        + "\n"
+    )
+    with (model_root / f"{target}.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"role": "user", "content": "Name the color"}) + "\n")
+        handle.write(json.dumps({"role": "assistant", "content": "Violet"}) + "\n")
+
+    reopened_after_web = _load_session_into_state(target)
+    assert [(item["role"], item["content"]) for item in reopened_after_web[0]] == [
+        ("user", "Remember violet"),
+        ("assistant", "Violet remembered"),
+        ("user", "Name the color"),
+        ("assistant", "Violet"),
+    ]

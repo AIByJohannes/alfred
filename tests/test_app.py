@@ -1360,3 +1360,106 @@ async def test_reopening_chat_restores_sent_images_after_later_turns(tmp_path, m
     assert reopened_msgs[2]["content"] == "Follow-up without image"
     assert "data:image/" not in reopened_msgs[2]["content"]
     assert reopened_msgs[3]["content"] == "Saw 0 img: Follow-up without image"
+
+
+def test_reopening_continued_shared_chat_keeps_backend_prefix_without_duplicates(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.app import _load_session_into_state
+
+    sid = "20261204T150000Z-shared"
+    session_dir = _write_session(tmp_path, sid, "Follow up from Web")
+    (session_dir / "messages.ndjson").write_text(
+        "\n".join(
+            [
+                json.dumps({"role": "user", "content": "Follow up from Web"}),
+                json.dumps({"role": "assistant", "content": "Still violet", "status": "done"}),
+            ]
+        )
+        + "\n"
+    )
+    (session_dir / "events.ndjson").write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "meta", "session_id": sid}),
+                json.dumps(
+                    {"type": "tool_request", "name": "Read", "arguments": {"path": "a.txt"}}
+                ),
+                json.dumps(
+                    {"type": "tool_result", "name": "Read", "output": "ok", "is_error": False}
+                ),
+                json.dumps({"type": "delta", "content": "Still violet"}),
+                json.dumps({"type": "done", "result": "completed"}),
+            ]
+        )
+        + "\n"
+    )
+
+    backend_history = [
+        {"role": "system", "content": "You are Alfred."},
+        {"role": "user", "content": "Remember violet"},
+        {"role": "assistant", "content": "Violet remembered"},
+        {"role": "user", "content": "Follow up from Web"},
+        {"role": "assistant", "content": "Still violet"},
+    ]
+    monkeypatch.setattr(
+        "app.app.session_command",
+        lambda *args: {"messages": backend_history} if args[0] == "show" else [],
+    )
+
+    reopened = _load_session_into_state(sid, "general")[0]
+    assert [(m["role"], m.get("kind")) for m in reopened] == [
+        ("user", None),
+        ("assistant", None),
+        ("user", None),
+        ("assistant", "tool"),
+        ("assistant", "tool"),
+        ("assistant", None),
+    ]
+    assert [m["content"] for m in reopened if m.get("kind") != "tool"] == [
+        "Remember violet",
+        "Violet remembered",
+        "Follow up from Web",
+        "Still violet",
+    ]
+
+
+def test_merge_handles_repeated_prompts_and_unpersisted_web_errors():
+    from app.app import _merge_backend_and_local_messages
+
+    # Repeated user prompt across TUI + Web keeps both turns in order without duplication.
+    backend = [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi from TUI"},
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi from Web"},
+    ]
+    local = [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi from Web", "status": "done"},
+    ]
+    merged = _merge_backend_and_local_messages(backend, local)
+    assert [(m["role"], m["content"]) for m in merged] == [
+        ("user", "Hello"),
+        ("assistant", "Hi from TUI"),
+        ("user", "Hello"),
+        ("assistant", "Hi from Web"),
+    ]
+
+    # A failed Web turn not persisted to backend is appended after the backend prefix.
+    backend_only_prior = [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi from TUI"},
+    ]
+    local_failed = [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Startup failed", "status": "error"},
+    ]
+    merged_failed = _merge_backend_and_local_messages(backend_only_prior, local_failed)
+    assert [(m["role"], m["content"]) for m in merged_failed] == [
+        ("user", "Hello"),
+        ("assistant", "Hi from TUI"),
+        ("user", "Hello"),
+        ("assistant", "Startup failed"),
+    ]
