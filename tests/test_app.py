@@ -843,3 +843,12 @@ def test_theme_uses_local_inter_fonts_without_external_stylesheets():
     assert "Inter" in css
     assert "Lora" not in css
     assert theme._stylesheets == []
+
+
+def test_header_and_inline_rows_prevent_button_wrapping():
+    css = Path("app/style.css").read_text(encoding="utf-8")
+    assert ".header-row" in css
+    assert "flex-wrap: nowrap" in css
+    assert ".run-bar" in css
+    assert ".stop-action-btn" in css
+    assert ".inline-action-row" in css

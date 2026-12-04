@@ -1090,17 +1090,24 @@ with gr.Blocks(
                 )
             with gr.Accordion("Manage workspace", open=False):
                 workspace_title = gr.Textbox(label="Workspace name")
-                rename_workspace_btn = gr.Button("Rename workspace", size="sm")
-                delete_workspace_btn = gr.Button("Delete empty workspace", size="sm")
+                with gr.Row(elem_classes=["inline-action-row"]):
+                    rename_workspace_btn = gr.Button("Rename", size="sm", min_width=0)
+                    delete_workspace_btn = gr.Button(
+                        "Delete empty",
+                        size="sm",
+                        min_width=0,
+                        elem_classes=["btn-secondary-custom"],
+                    )
             with gr.Accordion("Rename conversation", open=False):
                 conversation_title = gr.Textbox(label="Conversation title")
-                rename_chat_btn = gr.Button("Rename conversation", size="sm")
+                rename_chat_btn = gr.Button("Rename conversation", size="sm", min_width=0)
             with gr.Accordion("Full tool trace", open=False):
-                inspect_trace_btn = gr.Button("Refresh full trace", size="sm")
+                with gr.Row(elem_classes=["inline-action-row"]):
+                    inspect_trace_btn = gr.Button("Refresh", size="sm", min_width=0)
+                    trace_download = gr.DownloadButton("Download", size="sm", min_width=0)
                 trace_code = gr.Code(
                     language="json", label="Exact recorded payloads", interactive=False
                 )
-                trace_download = gr.DownloadButton("Download full trace", size="sm")
             clear_btn = gr.Button(
                 "Reset transcript",
                 size="sm",
@@ -1110,22 +1117,21 @@ with gr.Blocks(
     with gr.Column(elem_id="main-chat"):
         with gr.Row(elem_classes=["header-row"]):
             gr.Markdown("# Alfred", elem_classes=["header-title"])
-            with gr.Row(elem_classes=["header-actions"]):
-                stop_btn = gr.Button(
-                    "Stop",
-                    size="sm",
-                    variant="stop",
-                    visible=False,
-                    scale=0,
-                    elem_classes=["header-action-btn"],
-                )
-                fork_btn = gr.Button(
-                    "Fork",
-                    size="sm",
-                    visible=False,
-                    scale=0,
-                    elem_classes=["btn-secondary-custom", "header-action-btn"],
-                )
+            fork_btn = gr.Button(
+                "Fork",
+                size="sm",
+                visible=False,
+                scale=0,
+                min_width=0,
+                elem_classes=["btn-secondary-custom", "header-action-btn"],
+            )
+            header_new_btn = gr.Button(
+                "+ New",
+                size="sm",
+                scale=0,
+                min_width=0,
+                elem_classes=["btn-secondary-custom", "header-action-btn"],
+            )
 
         with gr.Column(elem_classes=["chat-center-wrapper"]):
             placeholder = (
@@ -1144,10 +1150,20 @@ with gr.Blocks(
                 autoscroll=True,
             )
 
-            status_html = gr.HTML(
-                value="",
-                elem_classes=["status-slot"],
-            )
+            with gr.Row(elem_classes=["run-bar"]):
+                status_html = gr.HTML(
+                    value="",
+                    elem_classes=["status-slot"],
+                )
+                stop_btn = gr.Button(
+                    "■ Stop",
+                    size="sm",
+                    variant="stop",
+                    visible=False,
+                    scale=0,
+                    min_width=0,
+                    elem_classes=["stop-action-btn"],
+                )
 
             clarification_id = gr.State(None)
             with gr.Group(
@@ -1156,9 +1172,11 @@ with gr.Blocks(
                 clarification_text = gr.Markdown()
                 clarification_choice = gr.Radio(label="Choose an answer", choices=[])
                 clarification_custom = gr.Textbox(label="Or write your own answer")
-                with gr.Row():
-                    clarification_submit = gr.Button("Submit answer", variant="primary", size="sm")
-                    clarification_cancel = gr.Button("Cancel question", size="sm")
+                with gr.Row(elem_classes=["inline-action-row"]):
+                    clarification_submit = gr.Button(
+                        "Submit answer", variant="primary", size="sm", min_width=0
+                    )
+                    clarification_cancel = gr.Button("Cancel question", size="sm", min_width=0)
 
             prompt = gr.MultimodalTextbox(
                 placeholder="Message Alfred...",
@@ -1182,6 +1200,7 @@ with gr.Blocks(
                         "Upload audio",
                         file_types=["audio"],
                         size="sm",
+                        min_width=0,
                         elem_classes=["toolbar-file-upload"],
                     )
                     voice_audio = gr.Audio(
@@ -1323,24 +1342,25 @@ with gr.Blocks(
     )
 
     # New / Clear
-    new_session_btn.click(
-        lambda workspace_id: _clear_state("Session ready.", workspace_id),
-        inputs=[workspace_selector],
-        outputs=[
-            messages,
-            session_id,
-            artifacts,
-            status,
-            status_detail,
-            resolved_backend,
-            pending_image,
-            pending_image_name,
-            prompt,
-            history_radio,
-            chatbot,
-        ],
-        api_visibility="private",
-    )
+    for new_btn in (new_session_btn, header_new_btn):
+        new_btn.click(
+            lambda workspace_id: _clear_state("Session ready.", workspace_id),
+            inputs=[workspace_selector],
+            outputs=[
+                messages,
+                session_id,
+                artifacts,
+                status,
+                status_detail,
+                resolved_backend,
+                pending_image,
+                pending_image_name,
+                prompt,
+                history_radio,
+                chatbot,
+            ],
+            api_visibility="private",
+        )
     clear_btn.click(
         lambda workspace_id: _clear_state("Workbench cleared.", workspace_id),
         inputs=[workspace_selector],
@@ -1465,7 +1485,7 @@ with gr.Blocks(
 
     def _navigation_state(value):
         enabled = value not in {"running", "waiting", "cancelling"}
-        return tuple(gr.update(interactive=enabled) for _ in range(7))
+        return tuple(gr.update(interactive=enabled) for _ in range(8))
 
     def _action_controls_state(run_status, msgs):
         active = run_status in {"running", "waiting", "cancelling"}
@@ -1481,6 +1501,7 @@ with gr.Blocks(
             workspace_selector,
             history_radio,
             new_session_btn,
+            header_new_btn,
             clear_btn,
             fork_btn,
             create_workspace_btn,

@@ -235,19 +235,22 @@ div.column:has(> #main-chat) {
 
 .header-row {
   display: flex !important;
+  flex-wrap: nowrap !important;
   align-items: center !important;
   justify-content: space-between !important;
   min-height: 52px !important;
   padding: 0.45rem 1.25rem 0.45rem 3.5rem !important;
   background: var(--bg-secondary) !important;
   border-bottom: 1px solid var(--panel-border) !important;
-  gap: 0.75rem !important;
+  gap: 0.5rem !important;
   flex-shrink: 0 !important;
 }
 
 .header-title {
   flex: 1 1 auto !important;
   min-width: 0 !important;
+  width: auto !important;
+  margin-right: auto !important;
 }
 
 .header-row h1 {
@@ -256,27 +259,77 @@ div.column:has(> #main-chat) {
   letter-spacing: -0.01em !important;
   color: var(--text) !important;
   margin: 0 !important;
-}
-
-.header-actions {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: flex-end !important;
-  gap: 0.45rem !important;
-  flex: 0 0 auto !important;
-  width: auto !important;
-}
-
-.header-actions > * {
-  flex: 0 0 auto !important;
-  width: auto !important;
+  white-space: nowrap !important;
 }
 
 .header-action-btn {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
   min-height: 32px !important;
   padding: 0.25rem 0.75rem !important;
   border-radius: 999px !important;
   font-size: 0.8rem !important;
+  white-space: nowrap !important;
+}
+
+.run-bar {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 0.5rem !important;
+  flex-shrink: 0 !important;
+  min-height: 0 !important;
+}
+
+.run-bar:not(:has(.status-banner)):not(:has(.stop-action-btn:not(.hidden))) {
+  display: none !important;
+}
+
+.stop-action-btn {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  min-height: 32px !important;
+  padding: 0.25rem 0.85rem !important;
+  border-radius: 999px !important;
+  font-size: 0.8rem !important;
+  font-weight: 600 !important;
+  white-space: nowrap !important;
+  margin-left: auto !important;
+  background: rgba(224, 108, 117, 0.16) !important;
+  border: 1px solid rgba(224, 108, 117, 0.42) !important;
+  color: #f39ca3 !important;
+}
+
+.stop-action-btn:hover {
+  background: rgba(224, 108, 117, 0.26) !important;
+  border-color: rgba(224, 108, 117, 0.65) !important;
+}
+
+.workspace-create-row,
+.inline-action-row {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 0.45rem !important;
+}
+
+.workspace-create-row > .workspace-name-input {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+.workspace-create-row > #create_workspace_btn {
+  flex: 0 0 auto !important;
+  width: 36px !important;
+  min-width: 36px !important;
+}
+
+.inline-action-row > * {
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
 }
 
 .chat-center-wrapper {
