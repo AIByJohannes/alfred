@@ -1023,9 +1023,9 @@ async def _handle_send_stream(
                     new_msgs,
                     new_msgs,
                     new_arts,
-                    "error" if is_error else "running",
+                    "running",
                     (
-                        f"{event.get('name', 'tool')} failed."
+                        f"{event.get('name', 'tool')} failed; Alfred is continuing..."
                         if is_error
                         else "Alfred is processing your query..."
                     ),
@@ -1129,7 +1129,14 @@ async def _handle_send_stream(
         await gen.aclose()
 
 
-def _clear_state(msg: str, workspace_id: str = DEFAULT_WORKSPACE_ID):
+def _clear_state(
+    msg: str,
+    workspace_id: str = DEFAULT_WORKSPACE_ID,
+    current_sid: str | None = None,
+    current_status: str | None = None,
+):
+    if current_status in _ACTIVE_RUN_STATUSES or is_run_active(current_sid):
+        raise gr.Error("This conversation is still running. Press Stop before switching chats.")
     choices, _ = _build_history_choices(None, workspace_id)
     return (
         [],
@@ -1151,7 +1158,10 @@ def _fork_session(
     current_artifacts: list[dict],
     workspace_id: str,
     source_sid: str | None = None,
+    current_status: str | None = None,
 ):
+    if current_status in _ACTIVE_RUN_STATUSES or is_run_active(source_sid):
+        raise gr.Error("This conversation is still running. Press Stop before forking.")
     fork_sid = None
     if source_sid:
         try:
@@ -1497,8 +1507,10 @@ with gr.Blocks(
         api_visibility="private",
     )
     workspace_selector.change(
-        lambda workspace_id: _clear_state("Workspace ready.", workspace_id),
-        inputs=[workspace_selector],
+        lambda workspace_id, sid, run_status: _clear_state(
+            "Workspace ready.", workspace_id, sid, run_status
+        ),
+        inputs=[workspace_selector, session_id, status],
         outputs=[
             messages,
             session_id,
@@ -1518,8 +1530,10 @@ with gr.Blocks(
     # New / Clear
     for new_btn in (new_session_btn, header_new_btn):
         new_btn.click(
-            lambda workspace_id: _clear_state("Session ready.", workspace_id),
-            inputs=[workspace_selector],
+            lambda workspace_id, sid, run_status: _clear_state(
+                "Session ready.", workspace_id, sid, run_status
+            ),
+            inputs=[workspace_selector, session_id, status],
             outputs=[
                 messages,
                 session_id,
@@ -1536,8 +1550,10 @@ with gr.Blocks(
             api_visibility="private",
         )
     clear_btn.click(
-        lambda workspace_id: _clear_state("Workbench cleared.", workspace_id),
-        inputs=[workspace_selector],
+        lambda workspace_id, sid, run_status: _clear_state(
+            "Workbench cleared.", workspace_id, sid, run_status
+        ),
+        inputs=[workspace_selector, session_id, status],
         outputs=[
             messages,
             session_id,
@@ -1555,7 +1571,7 @@ with gr.Blocks(
     )
     fork_btn.click(
         _fork_session,
-        inputs=[messages, artifacts, workspace_selector, session_id],
+        inputs=[messages, artifacts, workspace_selector, session_id, status],
         outputs=[
             messages,
             session_id,
@@ -1663,7 +1679,7 @@ with gr.Blocks(
     )
 
     def _navigation_state(value):
-        active = value in {"running", "waiting", "cancelling"}
+        active = value in _ACTIVE_RUN_STATUSES
         enabled = not active
         return (
             gr.update(interactive=enabled),
@@ -1677,7 +1693,7 @@ with gr.Blocks(
         )
 
     def _action_controls_state(run_status, msgs):
-        active = run_status in {"running", "waiting", "cancelling"}
+        active = run_status in _ACTIVE_RUN_STATUSES
         return gr.update(visible=bool(msgs), interactive=not active)
 
     status.change(

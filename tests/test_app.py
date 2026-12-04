@@ -1155,3 +1155,61 @@ def test_history_loader_uses_user_input_and_ignores_active_runs(tmp_path, monkey
     )
     assert loaded[0] == [{"role": "user", "content": "Active turn", "status": None}]
     assert loaded[3] == "idle"
+
+
+async def test_recoverable_tool_error_keeps_run_active_and_blocks_chat_switch(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    import gradio as gr
+    import pytest
+
+    from app.app import _clear_state, _fork_session, _handle_send_stream
+
+    async def fake_stream(prompt, **kwargs):
+        yield {"type": "meta", "session_id": "s-tool-err", "backend": "alfred-cli"}
+        yield {"type": "tool_request", "name": "Bash", "arguments": {"command": "false"}}
+        yield {
+            "type": "tool_result",
+            "name": "Bash",
+            "output": "exit status 1",
+            "is_error": True,
+        }
+        yield {"type": "delta", "content": "Recovered after error."}
+        yield {"type": "done", "result": "completed"}
+
+    monkeypatch.setattr("app.app.stream_filesystem_agent", fake_stream)
+
+    outputs = [
+        item
+        async for item in _handle_send_stream(
+            {"text": "Run check", "files": []},
+            [],
+            None,
+            None,
+            "auto",
+            [],
+            None,
+            None,
+            "general",
+        )
+    ]
+
+    # Yield 0: initial running; 1: meta; 2: tool_request; 3: tool_result (is_error=True)
+    tool_err_yield = outputs[3]
+    assert tool_err_yield[3] == "running"
+    assert "bash failed" in tool_err_yield[4].lower()
+    tool_msg = tool_err_yield[0][-1]
+    assert tool_msg["kind"] == "tool"
+    assert tool_msg["status"] == "error"
+    assert "exit status 1" in tool_msg["content"]
+
+    # Terminal yield completes cleanly with recovered text preserved alongside the tool error.
+    assert outputs[-1][3] == "done"
+    assert outputs[-1][0][-1]["content"] == "Recovered after error."
+
+    # Navigation guards refuse clearing or forking while a run is active.
+    with pytest.raises(gr.Error, match="still running"):
+        _clear_state("Session ready.", "general", "s-tool-err", "running")
+    with pytest.raises(gr.Error, match="still running"):
+        _fork_session([], [], "general", "s-tool-err", "running")
