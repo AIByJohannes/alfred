@@ -99,9 +99,31 @@ def test_faster_whisper_preserves_audio_at_chunk_boundaries(
 
 
 def test_cuda_transcription_is_opt_in(monkeypatch):
+    monkeypatch.delenv("ALFRED_TRANSCRIBE_MODEL", raising=False)
     monkeypatch.setenv("ALFRED_TRANSCRIBE_DEVICE", "cuda")
 
     config = TranscriptionConfig()
 
     assert config.device == "cuda"
     assert config.compute_type == "float16"
+    assert config.model == "openai/whisper-large-v3-turbo"
+
+
+def test_cpu_transcription_defaults_to_base_and_honors_model_env(monkeypatch):
+    monkeypatch.delenv("ALFRED_TRANSCRIBE_DEVICE", raising=False)
+    monkeypatch.delenv("ALFRED_TRANSCRIBE_MODEL", raising=False)
+
+    assert TranscriptionConfig().model == "base"
+
+    monkeypatch.setenv("ALFRED_TRANSCRIBE_MODEL", "small")
+    assert TranscriptionConfig().model == "small"
+
+
+def test_faster_whisper_model_resolution_uses_turbo_and_short_names():
+    backend = FasterWhisperBackend(TranscriptionConfig(device="cpu"))
+
+    assert backend._resolve_model_size("openai/whisper-large-v3-turbo") == "turbo"
+    assert backend._resolve_model_size("openai/whisper-large-v3") == "large-v3"
+    assert backend._resolve_model_size("base") == "base"
+    assert backend._resolve_model_size("small") == "small"
+    assert backend._resolve_model_size("turbo") == "turbo"

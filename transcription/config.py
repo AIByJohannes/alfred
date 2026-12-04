@@ -23,12 +23,14 @@ class TranscriptionConfig:
         cache_dir: str | None = None,
     ):
         self.backend = backend or "faster-whisper"
-        self.model = model or "openai/whisper-large-v3-turbo"
         configured_device = device or os.getenv("ALFRED_TRANSCRIBE_DEVICE", "cpu")
         if configured_device not in ("cpu", "cuda"):
             msg = "ALFRED_TRANSCRIBE_DEVICE must be cpu or cuda"
             raise ValueError(msg)
         self.device = configured_device
+        default_model = "openai/whisper-large-v3-turbo" if self.device == "cuda" else "base"
+        configured_model = model or (os.getenv("ALFRED_TRANSCRIBE_MODEL") or "").strip()
+        self.model = configured_model or default_model
         self.compute_type = compute_type or ("float16" if self.device == "cuda" else "int8")
         self.language = language or "auto"
         self.word_timestamps = word_timestamps

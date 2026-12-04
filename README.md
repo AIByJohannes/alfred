@@ -114,12 +114,14 @@ LD_LIBRARY_PATH="$cuda_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ALFRED_TRANSCR
 
 ### Configuration
 
-Set `ALFRED_TRANSCRIBE_DEVICE=cuda` to select the GPU after installing the CUDA extra and configuring the library path above. The default is CPU. The backend uses `int8` on CPU and `float16` on CUDA.
+Set `ALFRED_TRANSCRIBE_DEVICE=cuda` to select the GPU after installing the CUDA extra and configuring the library path above. The default is CPU (`int8`, `base` model for fast local responses). Override the model size with `ALFRED_TRANSCRIBE_MODEL` (for example `base`, `small`, `medium`, or `turbo`). On CUDA, the default model is `openai/whisper-large-v3-turbo` (`float16`).
 
 ### Supported Models
 
-- **Default**: `openai/whisper-large-v3-turbo` - fast, good quality
-- **Quality fallback**: `openai/whisper-large-v3` - slower, highest quality
+- **CPU default**: `base` - fast (~1s on mini-PC CPUs) and lightweight (~74 MB)
+- **Balanced multilingual**: `small` - stronger non-English accuracy (~244 MB)
+- **GPU default**: `openai/whisper-large-v3-turbo` (`turbo`) - fast on CUDA, high quality
+- **Quality fallback**: `openai/whisper-large-v3` - slowest, highest quality
 - **Alternative**: `nvidia/parakeet-tdt-0.6b-v3` - requires NeMo installation
 
 ## Notes

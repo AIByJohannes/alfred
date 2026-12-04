@@ -64,9 +64,11 @@ class FasterWhisperBackend(TranscriptionBackend):
         return BatchedInferencePipeline(model=model)
 
     def _resolve_model_size(self, model_id: str) -> str:
-        """Map model IDs to faster-whisper model sizes."""
+        """Map model IDs to faster-whisper model names."""
+        normalized = model_id.strip()
+        lower = normalized.lower()
         model_map = {
-            "openai/whisper-large-v3-turbo": "large-v3",
+            "openai/whisper-large-v3-turbo": "turbo",
             "openai/whisper-large-v3": "large-v3",
             "openai/whisper-large-v2": "large-v2",
             "openai/whisper-medium": "medium",
@@ -75,12 +77,15 @@ class FasterWhisperBackend(TranscriptionBackend):
             "openai/whisper-tiny": "tiny",
             "distil-whisper/distil-large-v3": "distil-large-v3",
             "distil-whisper/distil-medium.en": "distil-medium.en",
-            "Systran/faster-distil-whisper-large-v3": "distil-large-v3",
+            "distil-whisper/distil-small.en": "distil-small.en",
+            "systran/faster-distil-whisper-large-v3": "distil-large-v3",
         }
+        if lower in model_map:
+            return model_map[lower]
         for key, value in model_map.items():
-            if model_id.lower().endswith(key.lower()) or key in model_id:
+            if lower.endswith(key):
                 return value
-        return "large-v3"
+        return normalized or "base"
 
     def transcribe(
         self,
