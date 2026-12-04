@@ -248,12 +248,17 @@ def _build_history_choices(
     return choices, value
 
 
+_ACTIVE_RUN_STATUSES = frozenset({"running", "waiting", "cancelling"})
+
+
 def _load_session_into_state(
     sid: str,
     workspace_id: str = DEFAULT_WORKSPACE_ID,
+    current_sid: str | None = None,
+    current_status: str | None = None,
 ) -> tuple[Any, ...]:
-    if not sid:
-        return (gr.skip(),) * 10
+    if not sid or current_status in _ACTIVE_RUN_STATUSES or is_run_active(current_sid):
+        return tuple(gr.skip() for _ in range(10))
     if not all(char.isascii() and (char.isalnum() or char in "-_") for char in sid):
         raise gr.Error("Invalid session identity")
     session_dir = get_sessions_root() / sid
@@ -1567,10 +1572,10 @@ with gr.Blocks(
         api_visibility="private",
     )
 
-    # History load
-    history_radio.change(
+    # History load (user-initiated only; programmatic updates during streaming must not reset state)
+    history_radio.input(
         _load_session_into_state,
-        inputs=[history_radio, workspace_selector],
+        inputs=[history_radio, workspace_selector, session_id, status],
         outputs=[
             messages,
             artifacts,

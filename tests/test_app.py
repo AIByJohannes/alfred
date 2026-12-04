@@ -1104,3 +1104,54 @@ async def test_prompt_change_without_audio_preserves_composer_and_allows_submit(
     assert state[submit_fn.outputs[0]._id][-2]["content"] == "Hello Alfred!"
     assert state[submit_fn.outputs[0]._id][-1]["content"] == "Reply"
     assert submit_chunks[-1]["is_generating"] is False
+
+
+def test_history_loader_uses_user_input_and_ignores_active_runs(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    import gradio as gr
+
+    from app.app import _load_session_into_state, demo
+
+    history_dep = next(
+        dep
+        for dep in demo.config["dependencies"]
+        if (fn := demo.fns.get(dep["id"])) is not None
+        and fn.fn
+        and getattr(fn.fn, "__name__", "") == "_load_session_into_state"
+    )
+    assert [event for _target, event in history_dep["targets"]] == ["input"]
+
+    session_dir = _write_session(tmp_path, "20261204T120000Z-active", "Active turn")
+    (session_dir / "messages.ndjson").write_text(
+        json.dumps({"role": "user", "content": "Active turn"}) + "\n"
+    )
+
+    # Active status or active backend run must skip loading instead of resetting status to idle.
+    for active_status in ("running", "waiting", "cancelling"):
+        skipped = _load_session_into_state(
+            "20261204T120000Z-active",
+            "general",
+            current_sid="20261204T120000Z-active",
+            current_status=active_status,
+        )
+        assert all(item == gr.skip() for item in skipped)
+
+    monkeypatch.setattr("app.app.is_run_active", lambda sid: sid == "20261204T120000Z-active")
+    skipped_active = _load_session_into_state(
+        "20261204T120000Z-active",
+        "general",
+        current_sid="20261204T120000Z-active",
+        current_status="idle",
+    )
+    assert all(item == gr.skip() for item in skipped_active)
+
+    # Deliberate selection when idle loads the saved transcript normally.
+    monkeypatch.setattr("app.app.is_run_active", lambda _sid: False)
+    loaded = _load_session_into_state(
+        "20261204T120000Z-active",
+        "general",
+        current_sid=None,
+        current_status="idle",
+    )
+    assert loaded[0] == [{"role": "user", "content": "Active turn", "status": None}]
+    assert loaded[3] == "idle"
