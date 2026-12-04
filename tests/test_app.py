@@ -921,7 +921,11 @@ async def test_voice_prompt_change_auto_transcribes_and_sends(tmp_path, monkeypa
     monkeypatch.setattr("app.app._transcribe_audio_entries", fake_transcribe)
     monkeypatch.setattr("app.app.stream_filesystem_agent", fake_stream)
 
-    # Plain text without audio is a fast no-op
+    # Plain text without audio yields skip updates so Gradio does not overwrite outputs with None
+    import gradio as gr
+
+    from app.app import _SEND_OUTPUT_COUNT
+
     noop = [
         item
         async for item in _handle_voice_prompt_change(
@@ -936,7 +940,7 @@ async def test_voice_prompt_change_auto_transcribes_and_sends(tmp_path, monkeypa
             "general",
         )
     ]
-    assert noop == []
+    assert noop == [tuple(gr.skip() for _ in range(_SEND_OUTPUT_COUNT))]
 
     outputs = [
         item
@@ -990,3 +994,113 @@ async def test_voice_prompt_change_preserves_draft_on_error(tmp_path, monkeypatc
     assert outputs[-1][3] == "error"
     assert "whisper backend offline" in outputs[-1][4]
     assert outputs[-1][9]["value"] == {"text": "keep draft", "files": []}
+
+
+async def test_prompt_change_without_audio_preserves_composer_and_allows_submit(
+    tmp_path, monkeypatch
+):
+    """Exercise Gradio's real process_api generator loop for prompt.change + prompt.submit."""
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from gradio.state_holder import SessionState
+
+    from app.app import _SEND_OUTPUT_COUNT, demo
+
+    voice_fn = next(
+        fn
+        for fn in demo.fns.values()
+        if fn.fn and getattr(fn.fn, "__name__", "") == "_handle_voice_prompt_change"
+    )
+    submit_fn = next(
+        fn
+        for fn in demo.fns.values()
+        if fn.fn and getattr(fn.fn, "__name__", "") == "_handle_send_stream"
+    )
+    assert len(voice_fn.outputs) == _SEND_OUTPUT_COUNT
+    assert len(submit_fn.outputs) == _SEND_OUTPUT_COUNT
+
+    state = SessionState(demo)
+    existing_messages = [{"role": "user", "content": "Prior turn"}]
+    state[voice_fn.outputs[0]._id] = existing_messages  # messages
+    state[voice_fn.outputs[3]._id] = "done"  # status
+    state[voice_fn.outputs[4]._id] = "Ready."  # status_detail
+    state[voice_fn.outputs[5]._id] = "session-existing"  # session_id
+
+    async def run_generator_fn(block_fn, inputs, *, event_id: str):
+        results = []
+        iterator = None
+        while True:
+            result = await demo.process_api(
+                block_fn=block_fn,
+                inputs=inputs if iterator is None else [],
+                state=state,
+                iterator=iterator,
+                session_hash="test-session",
+                event_id=event_id,
+            )
+            results.append(result)
+            iterator = result["iterator"]
+            if not result["is_generating"]:
+                break
+        return results
+
+    image = tmp_path / "note.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    for idx, prompt_payload in enumerate(
+        [
+            {"text": "Hello Alfred", "files": []},
+            {
+                "text": "Hello Alfred!",
+                "files": [{"path": str(image), "meta": {"_type": "gradio.FileData"}}],
+            },
+        ]
+    ):
+        chunks = await run_generator_fn(
+            voice_fn,
+            [prompt_payload, None, None, "", "auto", None, None, None, "general"],
+            event_id=f"change-{idx}",
+        )
+        assert len(chunks) == 2
+        assert chunks[0]["is_generating"] is True
+        assert chunks[1]["is_generating"] is False
+        for chunk in chunks:
+            for out_idx, block in enumerate(voice_fn.outputs):
+                if not block.stateful:
+                    assert chunk["data"][out_idx] == {"__type__": "update"}
+
+        # Existing session state must not be wiped to None by typing/pausing.
+        assert state[voice_fn.outputs[0]._id] == existing_messages
+        assert state[voice_fn.outputs[3]._id] == "done"
+        assert state[voice_fn.outputs[4]._id] == "Ready."
+        assert state[voice_fn.outputs[5]._id] == "session-existing"
+
+    captured_prompts = []
+
+    async def fake_stream(prompt, **kwargs):
+        captured_prompts.append(prompt)
+        yield {"type": "meta", "session_id": "session-existing", "backend": "alfred-cli"}
+        yield {"type": "delta", "text": "Reply"}
+        yield {"type": "done", "result": "completed"}
+
+    monkeypatch.setattr("app.app.stream_filesystem_agent", fake_stream)
+
+    submit_chunks = await run_generator_fn(
+        submit_fn,
+        [
+            {"text": "Hello Alfred!", "files": []},
+            None,
+            None,
+            "",
+            "auto",
+            None,
+            None,
+            None,
+            "general",
+        ],
+        event_id="submit-1",
+    )
+    assert captured_prompts == ["Hello Alfred!"]
+    assert state[submit_fn.outputs[3]._id] == "done"
+    assert state[submit_fn.outputs[0]._id][-2]["content"] == "Hello Alfred!"
+    assert state[submit_fn.outputs[0]._id][-1]["content"] == "Reply"
+    assert submit_chunks[-1]["is_generating"] is False

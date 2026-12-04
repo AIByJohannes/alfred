@@ -715,6 +715,9 @@ async def _transcribe_and_fill(audio_path: str, current_prompt: Any) -> tuple[st
     return fallback, "idle", "Audio transcription empty."
 
 
+_SEND_OUTPUT_COUNT = 11
+
+
 async def _handle_voice_prompt_change(
     prompt_text: Any,
     current_msgs: list[dict],
@@ -729,6 +732,9 @@ async def _handle_voice_prompt_change(
     prompt_str, attached_files = _parse_prompt_payload(prompt_text)
     audio_files, other_files = _split_attachments(attached_files)
     if not audio_files:
+        # Gradio maps a zero-yield async generator to None for every output,
+        # which clears the composer state and breaks subsequent text submits.
+        yield tuple(gr.skip() for _ in range(_SEND_OUTPUT_COUNT))
         return
     if is_run_active(current_sid):
         choices, val = _build_history_choices(current_sid, workspace_id)
