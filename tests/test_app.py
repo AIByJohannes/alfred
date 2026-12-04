@@ -831,4 +831,15 @@ def test_launch_config_rejects_malformed_auth_and_invalid_port(monkeypatch):
 def test_mobile_css_keeps_sidebar_bounded_and_safe_area_aware():
     css = Path("app/style.css").read_text(encoding="utf-8")
     assert "max-width: 85vw" in css
+    assert "left: -85vw" in css
     assert "safe-area-inset-bottom" in css
+
+
+def test_theme_uses_local_inter_fonts_without_external_stylesheets():
+    from app.app import _build_theme
+
+    theme = _build_theme()
+    css = theme._get_theme_css()
+    assert "Inter" in css
+    assert "Lora" not in css
+    assert theme._stylesheets == []

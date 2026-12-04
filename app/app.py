@@ -1034,10 +1034,11 @@ with gr.Blocks(
     pending_image = gr.State(None)
     pending_image_name = gr.State(None)
 
-    with gr.Sidebar(width=280, position="left", open=True, elem_id="sidebar"):
+    with gr.Sidebar(width=280, position="left", open=False, elem_id="sidebar"):
         gr.Markdown("## A.L.F.R.E.D.", elem_id="brand")
         new_session_btn = gr.Button(
-            "New Chat",
+            "+ New chat",
+            variant="primary",
             elem_id="new_session_btn",
             elem_classes=["w-100"],
         )
@@ -1047,13 +1048,6 @@ with gr.Blocks(
             label="Workspace",
             elem_classes=["agent-settings-card"],
         )
-        with gr.Accordion("Manage workspace", open=False):
-            workspace_title = gr.Textbox(label="Workspace name")
-            rename_workspace_btn = gr.Button("Rename workspace")
-            delete_workspace_btn = gr.Button("Delete empty workspace")
-        with gr.Accordion("Rename conversation", open=False):
-            conversation_title = gr.Textbox(label="Conversation title")
-            rename_chat_btn = gr.Button("Rename conversation")
         gr.Markdown("### History", elem_classes=["sidebar-section-title"])
         history_radio = gr.Radio(
             label="Session history",
@@ -1064,7 +1058,7 @@ with gr.Blocks(
         )
         artifacts_html = gr.HTML(elem_classes=["artifacts-panel"])
         with gr.Accordion(
-            "⚙ Settings",
+            "⚙ Settings & tools",
             open=False,
             elem_id="settings-accordion",
         ):
@@ -1094,21 +1088,50 @@ with gr.Blocks(
                     elem_id="create_workspace_btn",
                     min_width=36,
                 )
+            with gr.Accordion("Manage workspace", open=False):
+                workspace_title = gr.Textbox(label="Workspace name")
+                rename_workspace_btn = gr.Button("Rename workspace", size="sm")
+                delete_workspace_btn = gr.Button("Delete empty workspace", size="sm")
+            with gr.Accordion("Rename conversation", open=False):
+                conversation_title = gr.Textbox(label="Conversation title")
+                rename_chat_btn = gr.Button("Rename conversation", size="sm")
+            with gr.Accordion("Full tool trace", open=False):
+                inspect_trace_btn = gr.Button("Refresh full trace", size="sm")
+                trace_code = gr.Code(
+                    language="json", label="Exact recorded payloads", interactive=False
+                )
+                trace_download = gr.DownloadButton("Download full trace", size="sm")
             clear_btn = gr.Button(
                 "Reset transcript",
+                size="sm",
                 elem_classes=["btn-secondary-custom", "w-100"],
             )
 
     with gr.Column(elem_id="main-chat"):
         with gr.Row(elem_classes=["header-row"]):
             gr.Markdown("# Alfred", elem_classes=["header-title"])
+            with gr.Row(elem_classes=["header-actions"]):
+                stop_btn = gr.Button(
+                    "Stop",
+                    size="sm",
+                    variant="stop",
+                    visible=False,
+                    scale=0,
+                    elem_classes=["header-action-btn"],
+                )
+                fork_btn = gr.Button(
+                    "Fork",
+                    size="sm",
+                    visible=False,
+                    scale=0,
+                    elem_classes=["btn-secondary-custom", "header-action-btn"],
+                )
 
         with gr.Column(elem_classes=["chat-center-wrapper"]):
             placeholder = (
-                "**Alfred Standing By.**\n\n"
-                "Greetings. I am Alfred, your Algorithmic Life-form Feigning "
-                "Real Emotional Depth.\n\n"
-                "Provide a prompt to begin."
+                "### Alfred\n\n"
+                "*Algorithmic Life-form Feigning Real Emotional Depth.*\n\n"
+                "Ask a question, attach an image, or send a prompt below."
             )
             chatbot = gr.Chatbot(
                 placeholder=placeholder,
@@ -1121,50 +1144,21 @@ with gr.Blocks(
                 autoscroll=True,
             )
 
-            with gr.Accordion("Full tool trace", open=False):
-                inspect_trace_btn = gr.Button("Refresh full trace")
-                trace_code = gr.Code(
-                    language="json", label="Exact recorded payloads", interactive=False
-                )
-                trace_download = gr.DownloadButton("Download full trace")
-
             status_html = gr.HTML(
                 value="",
                 elem_classes=["status-slot"],
             )
 
-            with gr.Accordion(
-                "🎤 Voice input",
-                open=False,
-                elem_classes=["voice-accordion"],
-            ):
-                with gr.Row(elem_classes=["voice-row"]):
-                    audio_upload = gr.UploadButton(
-                        "Upload audio",
-                        file_types=["audio"],
-                        elem_classes=["toolbar-file-upload"],
-                    )
-                    voice_audio = gr.Audio(
-                        sources=["microphone"],
-                        type="filepath",
-                        label="Record",
-                        show_label=True,
-                        elem_classes=["voice-audio"],
-                    )
-                    pending_html = gr.HTML(elem_classes=["pending-upload"])
-
-            with gr.Row(elem_classes=["toolbar-row"]):
-                stop_btn = gr.Button("Stop", scale=0)
-                fork_btn = gr.Button("Fork", scale=0, elem_classes=["btn-secondary-custom"])
-
             clarification_id = gr.State(None)
-            with gr.Group(visible=False) as clarification_panel:
+            with gr.Group(
+                visible=False, elem_classes=["clarification-card"]
+            ) as clarification_panel:
                 clarification_text = gr.Markdown()
                 clarification_choice = gr.Radio(label="Choose an answer", choices=[])
                 clarification_custom = gr.Textbox(label="Or write your own answer")
                 with gr.Row():
-                    clarification_submit = gr.Button("Submit answer")
-                    clarification_cancel = gr.Button("Cancel question")
+                    clarification_submit = gr.Button("Submit answer", variant="primary", size="sm")
+                    clarification_cancel = gr.Button("Cancel question", size="sm")
 
             prompt = gr.MultimodalTextbox(
                 placeholder="Message Alfred...",
@@ -1177,6 +1171,27 @@ with gr.Blocks(
                 elem_id="input-container",
                 submit_btn=True,
             )
+
+            with gr.Accordion(
+                "🎤 Voice input",
+                open=False,
+                elem_classes=["voice-accordion"],
+            ):
+                with gr.Row(elem_classes=["voice-row"]):
+                    audio_upload = gr.UploadButton(
+                        "Upload audio",
+                        file_types=["audio"],
+                        size="sm",
+                        elem_classes=["toolbar-file-upload"],
+                    )
+                    voice_audio = gr.Audio(
+                        sources=["microphone"],
+                        type="filepath",
+                        label="Record",
+                        show_label=True,
+                        elem_classes=["voice-audio"],
+                    )
+                    pending_html = gr.HTML(elem_classes=["pending-upload"])
 
     inspect_trace_btn.click(
         _inspect_trace,
@@ -1259,12 +1274,14 @@ with gr.Blocks(
         _render_artifacts,
         inputs=[artifacts],
         outputs=[artifacts_html],
+        show_progress="hidden",
         api_visibility="private",
     )
     pending_image_name.change(
         _render_pending,
         inputs=[pending_image_name],
         outputs=[pending_html],
+        show_progress="hidden",
         api_visibility="private",
     )
 
@@ -1450,6 +1467,13 @@ with gr.Blocks(
         enabled = value not in {"running", "waiting", "cancelling"}
         return tuple(gr.update(interactive=enabled) for _ in range(7))
 
+    def _action_controls_state(run_status, msgs):
+        active = run_status in {"running", "waiting", "cancelling"}
+        return (
+            gr.update(visible=active),
+            gr.update(visible=bool(msgs), interactive=not active),
+        )
+
     status.change(
         _navigation_state,
         inputs=[status],
@@ -1462,14 +1486,24 @@ with gr.Blocks(
             create_workspace_btn,
             prompt,
         ],
+        show_progress="hidden",
         api_visibility="private",
     )
+    for ev in (status, messages):
+        ev.change(
+            _action_controls_state,
+            inputs=[status, messages],
+            outputs=[stop_btn, fork_btn],
+            show_progress="hidden",
+            api_visibility="private",
+        )
 
     # Keep chatbot in sync with messages state
     messages.change(
         lambda m: m,
         inputs=[messages],
         outputs=[chatbot],
+        show_progress="hidden",
         api_visibility="private",
     )
 
@@ -1478,12 +1512,14 @@ with gr.Blocks(
         _render_status,
         inputs=[status, status_detail],
         outputs=[status_html],
+        show_progress="hidden",
         api_visibility="private",
     )
     status_detail.change(
         _render_status,
         inputs=[status, status_detail],
         outputs=[status_html],
+        show_progress="hidden",
         api_visibility="private",
     )
 
@@ -1493,6 +1529,7 @@ with gr.Blocks(
             _refresh_history,
             inputs=[session_id, workspace_selector],
             outputs=[history_radio],
+            show_progress="hidden",
             api_visibility="private",
         )
 
@@ -1501,6 +1538,7 @@ with gr.Blocks(
         _refresh_history,
         inputs=[session_id, workspace_selector],
         outputs=[history_radio],
+        show_progress="hidden",
         api_visibility="private",
     )
 
@@ -1573,6 +1611,48 @@ def get_launch_config() -> dict[str, Any]:
     }
 
 
+def _build_theme() -> gr.Theme:
+    theme = gr.themes.Base().set(
+        body_background_fill_dark="#171717",
+        background_fill_primary_dark="#171717",
+        background_fill_secondary_dark="#1d1d1d",
+        body_text_color_dark="#ececec",
+        body_text_color_subdued_dark="#9ca3af",
+        block_background_fill_dark="#212121",
+        block_border_color_dark="rgba(255, 255, 255, 0.08)",
+        block_border_width="1px",
+        block_radius="14px",
+        container_radius="14px",
+        border_color_primary_dark="rgba(255, 255, 255, 0.09)",
+        input_background_fill_dark="#242424",
+        input_background_fill_focus_dark="#282828",
+        input_border_color_dark="rgba(255, 255, 255, 0.12)",
+        input_border_color_hover_dark="rgba(255, 255, 255, 0.22)",
+        input_border_color_focus_dark="rgba(97, 175, 239, 0.55)",
+        input_radius="18px",
+        input_shadow_dark="0 2px 12px rgba(0, 0, 0, 0.22)",
+        input_shadow_focus_dark="0 0 0 2px rgba(97, 175, 239, 0.22)",
+        button_large_radius="12px",
+        button_medium_radius="10px",
+        button_small_radius="10px",
+        button_primary_background_fill_dark="#61afef",
+        button_primary_background_fill_hover_dark="#74baf2",
+        button_primary_border_color_dark="transparent",
+        button_primary_text_color_dark="#0f141a",
+        button_secondary_background_fill_dark="#262626",
+        button_secondary_background_fill_hover_dark="#303030",
+        button_secondary_border_color_dark="rgba(255, 255, 255, 0.10)",
+        button_secondary_text_color_dark="#e5e5e5",
+    )
+    theme.font = (
+        "'Inter', ui-sans-serif, system-ui, -apple-system, "
+        "BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+    )
+    theme.font_mono = "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    theme._stylesheets = []
+    return theme
+
+
 if __name__ == "__main__":
     launch_config = get_launch_config()
     if launch_config["server_name"] not in _LOOPBACK_HOSTS and launch_config["auth"] is None:
@@ -1586,7 +1666,7 @@ if __name__ == "__main__":
         auth=launch_config["auth"],
         auth_message=launch_config["auth_message"],
         pwa=launch_config["pwa"],
-        theme=gr.themes.Monochrome(),
+        theme=_build_theme(),
         css=Path(__file__).parent.joinpath("style.css").read_text(),
         head=_FORCE_DARK_HEAD,
         footer_links=[],

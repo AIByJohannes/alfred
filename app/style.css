@@ -1,21 +1,21 @@
 /* Alfred workbench — shallow styling.
-   Only Alfred-owned elem_id / elem_classes are targeted. Deep Gradio-internal
-   markup (message rows, .wrap, .form, data-testid) is intentionally untouched
-   so supported Gradio upgrades cannot silently break the layout. */
+   Only Alfred-owned elem_id / elem_classes and top-level shell containers are
+   targeted. Deep Gradio-internal message markup is intentionally untouched so
+   supported Gradio upgrades cannot silently break the layout. */
 
 :root {
-  --bg: #1e1e1e;
-  --bg-secondary: #212121;
-  --panel: #1e1e1e;
-  --panel-border: #333;
-  --text: #e0e0e0;
-  --text-muted: #8a8f98;
+  --bg: #171717;
+  --bg-secondary: #1b1b1b;
+  --panel: #212121;
+  --panel-border: rgba(255, 255, 255, 0.08);
+  --text: #ececec;
+  --text-muted: #9ca3af;
   --accent: #61afef;
   --success: #98c379;
   --danger: #e06c75;
-  --sidebar-bg: #141414;
-  --input-bg: #2a2a2a;
-  --radius: 10px;
+  --sidebar-bg: #121212;
+  --input-bg: #242424;
+  --radius: 14px;
 }
 
 * {
@@ -33,6 +33,7 @@ body {
   /* Local-first: no external font requests. */
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
     "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 ::-webkit-scrollbar {
@@ -43,11 +44,11 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--text-muted);
-  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--accent);
+  background: rgba(255, 255, 255, 0.28);
 }
 
 footer,
@@ -57,8 +58,7 @@ footer,
 }
 
 /* Alfred is a single-viewport application shell: the app never grows past the
-   window, and only the transcript scrolls. These are the documented top-level
-   Gradio containers, not internal component markup. */
+   window, and only the transcript scrolls. */
 gradio-app,
 .gradio-container {
   height: 100dvh !important;
@@ -68,65 +68,83 @@ gradio-app,
   border: none !important;
   box-shadow: none !important;
   border-radius: 0 !important;
+  background: var(--bg) !important;
 }
 
 /* Neutralize Gradio's default column growth so the chat shell fills the
-   available height instead of expanding past the viewport. Scoped to the single
-   column that directly owns #main-chat. */
+   available height instead of expanding past the viewport. */
 div.column:has(> #main-chat) {
   min-height: 0 !important;
   height: 100% !important;
 }
 
-/* Gradio's shell adds a 16px gutter around the app; the Alfred shell owns its
-   own spacing, so remove it to keep viewport math exact. */
-.gradio-container .main {
+.gradio-container .main,
+.gradio-container .main > .wrap {
   padding: 0 !important;
+  max-width: 100% !important;
 }
 
 /* ── Sidebar ─────────────────────────────────────────── */
 
+/* Keep overflow visible on #sidebar itself so Gradio's protruding toggle button
+   remains visible and clickable on both mobile and desktop; Gradio scrolls the
+   inner sidebar content container instead. */
 #sidebar {
   background: var(--sidebar-bg) !important;
   border-right: 1px solid var(--panel-border) !important;
-  overflow-y: auto !important;
+  overflow: visible !important;
+}
+
+#sidebar .toggle-button {
+  top: 0.55rem !important;
+  width: 34px !important;
+  height: 36px !important;
+  background: var(--panel) !important;
+  border: 1px solid var(--panel-border) !important;
+  color: var(--text) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35) !important;
+  transition: background-color 0.15s ease, border-color 0.15s ease !important;
+}
+
+#sidebar .toggle-button:hover {
+  background: #2b2b2b !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
 }
 
 #brand h2 {
   font-weight: 700;
-  color: var(--accent);
+  color: var(--text);
   margin: 0 0 0.5rem 0;
-  font-size: 1.1rem;
-  letter-spacing: 0.02em;
+  font-size: 1rem;
+  letter-spacing: 0.08em;
 }
 
 .sidebar-section-title h3 {
-  font-size: 0.75rem !important;
+  font-size: 0.72rem !important;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--text-muted) !important;
-  margin: 0.75rem 0 0.25rem 0 !important;
+  margin: 0.85rem 0 0.25rem 0 !important;
 }
 
 #new_session_btn {
   width: 100% !important;
   background: var(--accent) !important;
-  color: #10151c !important;
+  color: #0f141a !important;
   border: none !important;
-  border-radius: 8px !important;
-  padding: 0.6rem 0.8rem !important;
+  border-radius: 10px !important;
+  padding: 0.55rem 0.85rem !important;
   font-weight: 600 !important;
   transition: filter 0.15s ease, transform 0.15s ease !important;
   box-shadow: none !important;
 }
 
 #new_session_btn:hover {
-  filter: brightness(1.1);
+  filter: brightness(1.08);
 }
 
-/* Settings live behind progressive disclosure, not in primary navigation. */
 #settings-accordion {
-  margin-top: 1rem !important;
+  margin-top: 0.75rem !important;
 }
 
 #sidebar .agent-settings-card {
@@ -137,7 +155,7 @@ div.column:has(> #main-chat) {
 #sidebar .agent-settings-card textarea {
   font-size: 0.85rem !important;
   padding: 0.5rem 0.7rem !important;
-  border-radius: 8px !important;
+  border-radius: 10px !important;
 }
 
 /* ── History list ────────────────────────────────────── */
@@ -145,12 +163,12 @@ div.column:has(> #main-chat) {
 .history-radio {
   display: flex !important;
   flex-direction: column !important;
-  gap: 0.35rem !important;
+  gap: 0.3rem !important;
   width: 100% !important;
 }
 
 .history-radio .wrap {
-  gap: 0.35rem !important;
+  gap: 0.3rem !important;
 }
 
 .history-radio label {
@@ -159,22 +177,22 @@ div.column:has(> #main-chat) {
   flex-direction: column !important;
   align-items: flex-start !important;
   width: 100% !important;
-  padding: 0.6rem 0.75rem !important;
-  background: rgba(255, 255, 255, 0.04) !important;
-  border: 1px solid var(--panel-border) !important;
-  border-radius: 8px !important;
-  color: #cccccc !important;
-  font-size: 0.82rem !important;
+  padding: 0.55rem 0.75rem !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  border-radius: 10px !important;
+  color: #cfcfcf !important;
+  font-size: 0.84rem !important;
+  line-height: 1.35 !important;
   text-align: left !important;
   cursor: pointer !important;
-  transition: background-color 0.15s ease, border-color 0.15s ease !important;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
   margin: 0 !important;
   white-space: pre-wrap !important;
   word-break: break-word !important;
 }
 
-/* Keep the native radio keyboard-accessible but remove the visible dot; the
-   whole row is the control and focus is shown on the row itself. */
+/* Keep the native radio keyboard-accessible while making the full row the target. */
 .history-radio label input[type="radio"] {
   position: absolute !important;
   width: 1px !important;
@@ -190,21 +208,19 @@ div.column:has(> #main-chat) {
 }
 
 .history-radio label:hover {
-  background: rgba(255, 255, 255, 0.08) !important;
-  border-color: rgba(255, 255, 255, 0.15) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
   color: #ffffff !important;
 }
 
 .history-radio label:has(input:checked) {
-  background: rgba(97, 175, 239, 0.15) !important;
-  border-color: var(--accent) !important;
+  background: rgba(97, 175, 239, 0.14) !important;
+  border-color: rgba(97, 175, 239, 0.38) !important;
   color: #ffffff !important;
   font-weight: 500 !important;
 }
 
 /* ── Main chat column ────────────────────────────────── */
 
-/* Fills the available height without forcing a viewport-height overflow. */
 #main-chat {
   display: flex !important;
   flex-direction: column !important;
@@ -220,18 +236,47 @@ div.column:has(> #main-chat) {
 .header-row {
   display: flex !important;
   align-items: center !important;
-  padding: 0.4rem 1.25rem !important;
+  justify-content: space-between !important;
+  min-height: 52px !important;
+  padding: 0.45rem 1.25rem 0.45rem 3.5rem !important;
   background: var(--bg-secondary) !important;
   border-bottom: 1px solid var(--panel-border) !important;
-  gap: 1rem !important;
+  gap: 0.75rem !important;
   flex-shrink: 0 !important;
 }
 
+.header-title {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
 .header-row h1 {
-  font-size: 1.05rem !important;
+  font-size: 1rem !important;
   font-weight: 600 !important;
-  color: var(--accent) !important;
+  letter-spacing: -0.01em !important;
+  color: var(--text) !important;
   margin: 0 !important;
+}
+
+.header-actions {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 0.45rem !important;
+  flex: 0 0 auto !important;
+  width: auto !important;
+}
+
+.header-actions > * {
+  flex: 0 0 auto !important;
+  width: auto !important;
+}
+
+.header-action-btn {
+  min-height: 32px !important;
+  padding: 0.25rem 0.75rem !important;
+  border-radius: 999px !important;
+  font-size: 0.8rem !important;
 }
 
 .chat-center-wrapper {
@@ -239,11 +284,11 @@ div.column:has(> #main-chat) {
   min-height: 0 !important;
   display: flex !important;
   flex-direction: column !important;
-  gap: 0.5rem !important;
+  gap: 0.55rem !important;
   width: 100% !important;
-  max-width: 840px !important;
+  max-width: 820px !important;
   margin: 0 auto !important;
-  padding: 0.75rem 1.25rem 1rem !important;
+  padding: 0.75rem 1.25rem 0.85rem !important;
   overflow: hidden !important;
 }
 
@@ -256,67 +301,118 @@ div.column:has(> #main-chat) {
   box-shadow: none !important;
 }
 
+#chatbot .placeholder-content {
+  text-align: center !important;
+  max-width: 440px !important;
+  margin: 0 auto !important;
+  padding: 1.5rem 1rem !important;
+}
+
+#chatbot .placeholder-content h3 {
+  font-size: 1.6rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
+  color: var(--text) !important;
+  margin: 0 0 0.4rem 0 !important;
+}
+
+#chatbot .placeholder-content p {
+  color: var(--text-muted) !important;
+  font-size: 0.94rem !important;
+  line-height: 1.55 !important;
+  margin: 0.35rem 0 !important;
+}
+
 .status-slot {
   flex-shrink: 0 !important;
   min-height: 0 !important;
 }
 
 .status-slot:empty,
-.status-slot > div:empty {
+.status-slot > div:empty,
+.artifacts-panel:empty,
+.artifacts-panel > div:empty,
+.pending-upload:empty,
+.pending-upload > div:empty {
   display: none !important;
 }
 
 .status-banner {
-  display: flex !important;
+  display: inline-flex !important;
   align-items: center !important;
-  gap: 0.5rem !important;
+  gap: 0.45rem !important;
   font-size: 0.8rem !important;
-  padding: 0.35rem 0.6rem !important;
-  border-radius: 6px !important;
+  padding: 0.3rem 0.7rem !important;
+  border-radius: 999px !important;
   border: 1px solid var(--panel-border) !important;
   color: var(--text-muted) !important;
-  background: rgba(255, 255, 255, 0.02) !important;
+  background: rgba(255, 255, 255, 0.03) !important;
 }
 
 .status-banner.status-running {
   color: var(--accent) !important;
   border-color: rgba(97, 175, 239, 0.35) !important;
+  background: rgba(97, 175, 239, 0.08) !important;
 }
 
 .status-banner.status-done {
   color: var(--success) !important;
   border-color: rgba(152, 195, 121, 0.35) !important;
+  background: rgba(152, 195, 121, 0.08) !important;
 }
 
 .status-banner.status-error {
   color: var(--danger) !important;
   border-color: rgba(224, 108, 117, 0.45) !important;
+  background: rgba(224, 108, 117, 0.08) !important;
 }
 
-/* ── Voice input (in normal flow, never floating) ────── */
+.clarification-card {
+  flex-shrink: 0 !important;
+  background: var(--panel) !important;
+  border: 1px solid rgba(97, 175, 239, 0.35) !important;
+  border-radius: var(--radius) !important;
+  padding: 0.75rem 0.9rem !important;
+}
+
+/* ── Composer & slim voice strip (in normal flow) ────── */
+
+#input-container {
+  flex-shrink: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
 
 .voice-accordion {
   flex-shrink: 0 !important;
+  background: transparent !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+  padding: 0.25rem 0.75rem !important;
 }
 
 .voice-row {
   align-items: center !important;
-  gap: 0.75rem !important;
+  gap: 0.65rem !important;
 }
 
 .toolbar-file-upload button {
   background: transparent !important;
   color: var(--text-muted) !important;
   border: 1px solid var(--panel-border) !important;
-  border-radius: 8px !important;
-  padding: 0.4rem 0.7rem !important;
-  font-size: 0.85rem !important;
+  border-radius: 10px !important;
+  padding: 0.4rem 0.75rem !important;
+  font-size: 0.82rem !important;
   transition: background-color 0.15s ease, color 0.15s ease !important;
   box-shadow: none !important;
 }
 
 .toolbar-file-upload button:hover {
-  background: rgba(255, 255, 255, 0.05) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
   color: var(--text) !important;
 }
 
@@ -324,40 +420,21 @@ div.column:has(> #main-chat) {
   flex-shrink: 0 !important;
 }
 
-/* ── Toolbar + composer ──────────────────────────────── */
-
-.toolbar-row {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: flex-start !important;
-  gap: 0.75rem !important;
-  flex-shrink: 0 !important;
-}
-
-.toolbar-row > * {
-  flex: 0 0 auto !important;
-  width: auto !important;
-}
-
 .btn-secondary-custom {
   background: transparent !important;
   color: var(--text-muted) !important;
   border: 1px solid var(--panel-border) !important;
-  border-radius: 8px !important;
-  padding: 0.4rem 0.8rem !important;
-  font-size: 0.85rem !important;
-  transition: background-color 0.15s ease, color 0.15s ease !important;
+  border-radius: 10px !important;
+  padding: 0.35rem 0.8rem !important;
+  font-size: 0.82rem !important;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;
   box-shadow: none !important;
 }
 
 .btn-secondary-custom:hover {
-  background: rgba(255, 255, 255, 0.05) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
   color: var(--text) !important;
-}
-
-#input-container {
-  flex-shrink: 0 !important;
-  margin: 0 !important;
 }
 
 /* ── Artifacts ───────────────────────────────────────── */
@@ -365,9 +442,9 @@ div.column:has(> #main-chat) {
 .artifact-card {
   background: rgba(255, 255, 255, 0.03);
   border: 1px dashed rgba(97, 175, 239, 0.3);
-  border-radius: 6px;
+  border-radius: 10px;
   padding: 0.5rem 0.75rem;
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.45rem;
   font-size: 0.8rem;
   color: var(--text);
   display: flex;
@@ -379,23 +456,34 @@ div.column:has(> #main-chat) {
 
 @media (max-width: 768px) {
   #sidebar {
+    width: 85vw !important;
     max-width: 85vw !important;
+    left: -85vw !important;
   }
 
   .header-row {
-    padding: 0.35rem 0.75rem !important;
+    min-height: 48px !important;
+    padding: 0.35rem 0.75rem 0.35rem 3.25rem !important;
   }
 
   .chat-center-wrapper {
-    padding: 0.5rem 0.75rem max(0.75rem, env(safe-area-inset-bottom)) !important;
+    padding: 0.5rem 0.75rem max(0.65rem, env(safe-area-inset-bottom)) !important;
+    gap: 0.45rem !important;
+  }
+
+  #chatbot .placeholder-content {
+    padding: 1rem 0.5rem !important;
+  }
+
+  #chatbot .placeholder-content h3 {
+    font-size: 1.35rem !important;
   }
 
   .history-radio label {
-    min-height: 40px !important;
+    min-height: 44px !important;
   }
 
-  .voice-row,
-  .toolbar-row {
+  .voice-row {
     flex-wrap: wrap !important;
     gap: 0.5rem !important;
   }
