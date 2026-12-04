@@ -17,6 +17,7 @@ The Gradio app imports and calls Python wrappers directly; no API proxy is neede
 - Gradio binds to `127.0.0.1:8501` by default when launched via `python app/app.py` (`just serve`).
 - Set `ALFRED_WEB_HOST=0.0.0.0` (or `GRADIO_SERVER_NAME`) and `ALFRED_WEB_PORT` (or `GRADIO_SERVER_PORT`) to expose the workbench on your local network.
 - Set `ALFRED_WEB_AUTH=user:password` (comma-separated for multiple users) to enable Gradio's built-in login gate.
+- Set `ALFRED_WEB_SSL_CERTFILE` and `ALFRED_WEB_SSL_KEYFILE` (plus `ALFRED_WEB_SSL_VERIFY=false` for local self-signed certs) to serve over HTTPS so mobile browsers allow inline microphone recording on LAN.
 - Uses a customized `gr.themes.Base()` dark theme (local `Inter` / `JetBrains Mono` stack, rounded surfaces, no external fonts) plus `app/style.css`, with `pwa=True` enabled for phone home-screen installation.
 - Alfred is dark-first: the app sets the documented `?__theme=dark` parameter on
   first load. Removing that parameter (`head` in `app/app.py`) falls back to the

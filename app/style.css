@@ -273,41 +273,6 @@ div.column:has(> #main-chat) {
   white-space: nowrap !important;
 }
 
-.run-bar {
-  display: flex !important;
-  flex-wrap: nowrap !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 0.5rem !important;
-  flex-shrink: 0 !important;
-  min-height: 0 !important;
-}
-
-.run-bar:not(:has(.status-banner)):not(:has(.stop-action-btn:not(.hidden))) {
-  display: none !important;
-}
-
-.stop-action-btn {
-  flex: 0 0 auto !important;
-  width: auto !important;
-  min-width: 0 !important;
-  min-height: 32px !important;
-  padding: 0.25rem 0.85rem !important;
-  border-radius: 999px !important;
-  font-size: 0.8rem !important;
-  font-weight: 600 !important;
-  white-space: nowrap !important;
-  margin-left: auto !important;
-  background: rgba(224, 108, 117, 0.16) !important;
-  border: 1px solid rgba(224, 108, 117, 0.42) !important;
-  color: #f39ca3 !important;
-}
-
-.stop-action-btn:hover {
-  background: rgba(224, 108, 117, 0.26) !important;
-  border-color: rgba(224, 108, 117, 0.65) !important;
-}
-
 .workspace-create-row,
 .inline-action-row {
   display: flex !important;
@@ -437,6 +402,17 @@ div.column:has(> #main-chat) {
   border: none !important;
   box-shadow: none !important;
   padding: 0 !important;
+}
+
+#input-container .stop-button {
+  background: rgba(224, 108, 117, 0.18) !important;
+  border: 1px solid rgba(224, 108, 117, 0.45) !important;
+  color: #f39ca3 !important;
+}
+
+#input-container .stop-button:hover {
+  background: rgba(224, 108, 117, 0.3) !important;
+  border-color: rgba(224, 108, 117, 0.7) !important;
 }
 
 .voice-accordion {

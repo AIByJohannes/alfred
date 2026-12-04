@@ -629,6 +629,72 @@ def _append_assistant_delta(messages: list[dict], text: str) -> list[dict]:
     return messages + [{"role": "assistant", "content": text, "status": "running"}]
 
 
+_AUDIO_EXTENSIONS = {
+    ".wav",
+    ".webm",
+    ".mp3",
+    ".m4a",
+    ".ogg",
+    ".oga",
+    ".opus",
+    ".flac",
+    ".aac",
+    ".mp4",
+}
+
+
+def _attachment_path(entry: Any) -> Path | None:
+    raw = entry.get("path") or entry.get("url") if isinstance(entry, dict) else entry
+    if not raw:
+        return None
+    return Path(str(raw))
+
+
+def _is_audio_attachment(entry: Any) -> bool:
+    if isinstance(entry, dict):
+        mime = str(entry.get("mime_type") or "").lower()
+        if mime.startswith("audio/"):
+            return True
+    path = _attachment_path(entry)
+    return path is not None and path.suffix.lower() in _AUDIO_EXTENSIONS
+
+
+def _split_attachments(files: list[Any]) -> tuple[list[Any], list[Any]]:
+    audio_files: list[Any] = []
+    other_files: list[Any] = []
+    for entry in files:
+        if _is_audio_attachment(entry):
+            audio_files.append(entry)
+        else:
+            other_files.append(entry)
+    return audio_files, other_files
+
+
+async def _transcribe_audio_entries(entries: list[Any]) -> tuple[str, str | None]:
+    parts: list[str] = []
+    try:
+        from transcription.service import get_transcription_service
+
+        service = get_transcription_service()
+        loop = asyncio.get_running_loop()
+        for entry in entries:
+            path = _attachment_path(entry)
+            if path is None or not path.exists():
+                return "", "Recorded audio file could not be read."
+            audio_bytes = path.read_bytes()
+            filename = path.name or "speech.webm"
+            result = await loop.run_in_executor(
+                None,
+                lambda b=audio_bytes, f=filename: service.transcribe_file(audio_data=b, filename=f),
+            )
+            text = (result.text or "").strip()
+            if text:
+                parts.append(text)
+    except Exception as e:
+        return "", str(e)
+    return " ".join(parts).strip(), None
+
+
 def _current_text(payload: Any) -> str:
     text, _ = _parse_prompt_payload(payload)
     return text
@@ -641,24 +707,106 @@ async def _transcribe_and_fill(audio_path: str, current_prompt: Any) -> tuple[st
     p = Path(audio_path)
     if not p.exists():
         return fallback, "idle", "Standing by."
-    audio_bytes = p.read_bytes()
-    filename = p.name or "speech.webm"
+    text, error = await _transcribe_audio_entries([str(p)])
+    if error:
+        return fallback, "error", f"Transcription error: {error}"
+    if text:
+        return text, "idle", "Transcription ready."
+    return fallback, "idle", "Audio transcription empty."
 
-    try:
-        from transcription.service import get_transcription_service
 
-        service = get_transcription_service()
-        loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(
+async def _handle_voice_prompt_change(
+    prompt_text: Any,
+    current_msgs: list[dict],
+    img_b64: str | None,
+    cwd_val: str | None,
+    backend_val: str,
+    current_artifacts: list[dict],
+    current_sid: str | None,
+    current_res: str | None,
+    workspace_id: str,
+):
+    prompt_str, attached_files = _parse_prompt_payload(prompt_text)
+    audio_files, other_files = _split_attachments(attached_files)
+    if not audio_files:
+        return
+    if is_run_active(current_sid):
+        choices, val = _build_history_choices(current_sid, workspace_id)
+        yield (
+            current_msgs,
+            current_msgs,
+            current_artifacts,
+            "error",
+            "This conversation is still running. Press Stop before recording voice.",
+            current_sid,
+            current_res,
             None,
-            lambda: service.transcribe_file(audio_data=audio_bytes, filename=filename),
+            None,
+            gr.update(value={"text": prompt_str, "files": other_files}),
+            gr.update(choices=choices, value=val),
         )
-        text = (result.text or "").strip()
-        if text:
-            return text, "idle", "Transcription ready."
-        return fallback, "idle", "Audio transcription empty."
-    except Exception as e:
-        return fallback, "error", f"Transcription error: {e}"
+        return
+
+    choices, val = _build_history_choices(current_sid, workspace_id)
+    yield (
+        current_msgs,
+        current_msgs,
+        current_artifacts,
+        "running",
+        "Transcribing voice…",
+        current_sid,
+        current_res,
+        None,
+        None,
+        gr.update(value={"text": prompt_str, "files": other_files}),
+        gr.update(choices=choices, value=val),
+    )
+
+    transcript, error = await _transcribe_audio_entries(audio_files)
+    if error:
+        yield (
+            current_msgs,
+            current_msgs,
+            current_artifacts,
+            "error",
+            f"Transcription error: {error}",
+            current_sid,
+            current_res,
+            None,
+            None,
+            gr.update(value={"text": prompt_str, "files": other_files}),
+            gr.update(choices=choices, value=val),
+        )
+        return
+    if not transcript:
+        yield (
+            current_msgs,
+            current_msgs,
+            current_artifacts,
+            "idle",
+            "Audio transcription empty.",
+            current_sid,
+            current_res,
+            None,
+            None,
+            gr.update(value={"text": prompt_str, "files": other_files}),
+            gr.update(choices=choices, value=val),
+        )
+        return
+
+    combined = f"{prompt_str.strip()} {transcript}".strip() if prompt_str.strip() else transcript
+    async for item in _handle_send_stream(
+        {"text": combined, "files": other_files},
+        current_msgs,
+        img_b64,
+        cwd_val,
+        backend_val,
+        current_artifacts,
+        current_sid,
+        current_res,
+        workspace_id,
+    ):
+        yield item
 
 
 async def _handle_send_stream(
@@ -675,6 +823,30 @@ async def _handle_send_stream(
     if is_run_active(current_sid):
         raise gr.Error("This conversation is still running. Answer its question or press Stop.")
     prompt_str, attached_files = _parse_prompt_payload(prompt_text)
+    audio_files, other_files = _split_attachments(attached_files)
+    if audio_files:
+        transcript, error = await _transcribe_audio_entries(audio_files)
+        if error:
+            choices, val = _build_history_choices(current_sid, workspace_id)
+            yield (
+                current_msgs,
+                current_msgs,
+                current_artifacts,
+                "error",
+                f"Transcription error: {error}",
+                current_sid,
+                current_res,
+                None,
+                None,
+                gr.update(value={"text": prompt_str, "files": other_files}),
+                gr.update(choices=choices, value=val),
+            )
+            return
+        if transcript:
+            prompt_str = (
+                f"{prompt_str.strip()} {transcript}".strip() if prompt_str.strip() else transcript
+            )
+        attached_files = other_files
     images = [image for entry in attached_files if (image := _file_to_image(entry))]
     if not images and img_b64:
         images = [{"media_type": "image/png", "data": img_b64}]
@@ -1108,6 +1280,27 @@ with gr.Blocks(
                 trace_code = gr.Code(
                     language="json", label="Exact recorded payloads", interactive=False
                 )
+            with gr.Accordion(
+                "🎤 Voice upload & fallback",
+                open=False,
+                elem_classes=["voice-accordion"],
+            ):
+                with gr.Row(elem_classes=["voice-row"]):
+                    audio_upload = gr.UploadButton(
+                        "Upload audio",
+                        file_types=["audio"],
+                        size="sm",
+                        min_width=0,
+                        elem_classes=["toolbar-file-upload"],
+                    )
+                    voice_audio = gr.Audio(
+                        sources=["microphone"],
+                        type="filepath",
+                        label="Record",
+                        show_label=True,
+                        elem_classes=["voice-audio"],
+                    )
+                    pending_html = gr.HTML(elem_classes=["pending-upload"])
             clear_btn = gr.Button(
                 "Reset transcript",
                 size="sm",
@@ -1137,7 +1330,7 @@ with gr.Blocks(
             placeholder = (
                 "### Alfred\n\n"
                 "*Algorithmic Life-form Feigning Real Emotional Depth.*\n\n"
-                "Ask a question, attach an image, or send a prompt below."
+                "Ask a question, attach an image, or tap the mic below."
             )
             chatbot = gr.Chatbot(
                 placeholder=placeholder,
@@ -1150,20 +1343,10 @@ with gr.Blocks(
                 autoscroll=True,
             )
 
-            with gr.Row(elem_classes=["run-bar"]):
-                status_html = gr.HTML(
-                    value="",
-                    elem_classes=["status-slot"],
-                )
-                stop_btn = gr.Button(
-                    "■ Stop",
-                    size="sm",
-                    variant="stop",
-                    visible=False,
-                    scale=0,
-                    min_width=0,
-                    elem_classes=["stop-action-btn"],
-                )
+            status_html = gr.HTML(
+                value="",
+                elem_classes=["status-slot"],
+            )
 
             clarification_id = gr.State(None)
             with gr.Group(
@@ -1180,37 +1363,17 @@ with gr.Blocks(
 
             prompt = gr.MultimodalTextbox(
                 placeholder="Message Alfred...",
-                file_types=["image"],
-                sources=["upload"],
+                file_types=["image", "audio"],
+                file_count="multiple",
+                sources=["upload", "microphone"],
                 lines=1,
                 max_lines=7,
                 show_label=False,
                 autofocus=True,
                 elem_id="input-container",
                 submit_btn=True,
+                stop_btn=False,
             )
-
-            with gr.Accordion(
-                "🎤 Voice input",
-                open=False,
-                elem_classes=["voice-accordion"],
-            ):
-                with gr.Row(elem_classes=["voice-row"]):
-                    audio_upload = gr.UploadButton(
-                        "Upload audio",
-                        file_types=["audio"],
-                        size="sm",
-                        min_width=0,
-                        elem_classes=["toolbar-file-upload"],
-                    )
-                    voice_audio = gr.Audio(
-                        sources=["microphone"],
-                        type="filepath",
-                        label="Record",
-                        show_label=True,
-                        elem_classes=["voice-audio"],
-                    )
-                    pending_html = gr.HTML(elem_classes=["pending-upload"])
 
     inspect_trace_btn.click(
         _inspect_trace,
@@ -1438,13 +1601,6 @@ with gr.Blocks(
             return "cancelling", "Stopping Alfred…"
         return gr.skip(), gr.skip()
 
-    stop_btn.click(
-        _stop_run,
-        inputs=[session_id],
-        outputs=[status, status_detail],
-        queue=False,
-        api_visibility="private",
-    )
     prompt.stop(
         _stop_run,
         inputs=[session_id],
@@ -1453,46 +1609,65 @@ with gr.Blocks(
         api_visibility="private",
     )
 
+    _send_inputs = [
+        prompt,
+        messages,
+        pending_image,
+        cwd,
+        fs_backend,
+        artifacts,
+        session_id,
+        resolved_backend,
+        workspace_selector,
+    ]
+    _send_outputs = [
+        messages,
+        chatbot,
+        artifacts,
+        status,
+        status_detail,
+        session_id,
+        resolved_backend,
+        pending_image,
+        pending_image_name,
+        prompt,
+        history_radio,
+    ]
+
+    # Tap inline mic to record, tap again to auto-transcribe and send
+    prompt.change(
+        _handle_voice_prompt_change,
+        inputs=_send_inputs,
+        outputs=_send_outputs,
+        show_progress="hidden",
+        api_visibility="private",
+    )
+
     # Send (MultimodalTextbox has its own submit/stop button)
     prompt.submit(
         _handle_send_stream,
-        inputs=[
-            prompt,
-            messages,
-            pending_image,
-            cwd,
-            fs_backend,
-            artifacts,
-            session_id,
-            resolved_backend,
-            workspace_selector,
-        ],
-        outputs=[
-            messages,
-            chatbot,
-            artifacts,
-            status,
-            status_detail,
-            session_id,
-            resolved_backend,
-            pending_image,
-            pending_image_name,
-            prompt,
-            history_radio,
-        ],
+        inputs=_send_inputs,
+        outputs=_send_outputs,
         api_visibility="private",
     )
 
     def _navigation_state(value):
-        enabled = value not in {"running", "waiting", "cancelling"}
-        return tuple(gr.update(interactive=enabled) for _ in range(8))
+        active = value in {"running", "waiting", "cancelling"}
+        enabled = not active
+        return (
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled, submit_btn=enabled, stop_btn=active),
+        )
 
     def _action_controls_state(run_status, msgs):
         active = run_status in {"running", "waiting", "cancelling"}
-        return (
-            gr.update(visible=active),
-            gr.update(visible=bool(msgs), interactive=not active),
-        )
+        return gr.update(visible=bool(msgs), interactive=not active)
 
     status.change(
         _navigation_state,
@@ -1514,7 +1689,7 @@ with gr.Blocks(
         ev.change(
             _action_controls_state,
             inputs=[status, messages],
-            outputs=[stop_btn, fork_btn],
+            outputs=[fork_btn],
             show_progress="hidden",
             api_visibility="private",
         )
@@ -1608,6 +1783,19 @@ def _parse_web_auth(raw: str | None) -> list[tuple[str, str]] | None:
     return credentials
 
 
+def _parse_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    msg = f"{name} must be a boolean (true/false), got {raw!r}"
+    raise ValueError(msg)
+
+
 def get_launch_config() -> dict[str, Any]:
     raw_host = os.getenv("ALFRED_WEB_HOST") or os.getenv("GRADIO_SERVER_NAME") or "127.0.0.1"
     server_name = raw_host.strip() or "127.0.0.1"
@@ -1623,12 +1811,29 @@ def get_launch_config() -> dict[str, Any]:
         raise ValueError(msg)
 
     auth = _parse_web_auth(os.getenv("ALFRED_WEB_AUTH"))
+
+    raw_cert = (os.getenv("ALFRED_WEB_SSL_CERTFILE") or "").strip() or None
+    raw_key = (os.getenv("ALFRED_WEB_SSL_KEYFILE") or "").strip() or None
+    if bool(raw_cert) != bool(raw_key):
+        msg = "Both ALFRED_WEB_SSL_CERTFILE and ALFRED_WEB_SSL_KEYFILE must be set together"
+        raise ValueError(msg)
+    if raw_cert and not Path(raw_cert).is_file():
+        msg = f"ALFRED_WEB_SSL_CERTFILE does not exist: {raw_cert}"
+        raise ValueError(msg)
+    if raw_key and not Path(raw_key).is_file():
+        msg = f"ALFRED_WEB_SSL_KEYFILE does not exist: {raw_key}"
+        raise ValueError(msg)
+    ssl_verify = _parse_bool_env("ALFRED_WEB_SSL_VERIFY", default=True)
+
     return {
         "server_name": server_name,
         "server_port": server_port,
         "auth": auth,
         "auth_message": "Sign in to access Alfred." if auth else None,
         "pwa": True,
+        "ssl_certfile": raw_cert,
+        "ssl_keyfile": raw_key,
+        "ssl_verify": ssl_verify,
     }
 
 
@@ -1687,6 +1892,9 @@ if __name__ == "__main__":
         auth=launch_config["auth"],
         auth_message=launch_config["auth_message"],
         pwa=launch_config["pwa"],
+        ssl_certfile=launch_config["ssl_certfile"],
+        ssl_keyfile=launch_config["ssl_keyfile"],
+        ssl_verify=launch_config["ssl_verify"],
         theme=_build_theme(),
         css=Path(__file__).parent.joinpath("style.css").read_text(),
         head=_FORCE_DARK_HEAD,

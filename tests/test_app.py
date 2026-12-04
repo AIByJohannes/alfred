@@ -849,6 +849,144 @@ def test_header_and_inline_rows_prevent_button_wrapping():
     css = Path("app/style.css").read_text(encoding="utf-8")
     assert ".header-row" in css
     assert "flex-wrap: nowrap" in css
-    assert ".run-bar" in css
-    assert ".stop-action-btn" in css
+    assert "#input-container .stop-button" in css
     assert ".inline-action-row" in css
+
+
+def test_launch_config_supports_tls_and_validates_pairs(tmp_path, monkeypatch):
+    import pytest
+
+    from app.app import get_launch_config
+
+    for var in (
+        "ALFRED_WEB_SSL_CERTFILE",
+        "ALFRED_WEB_SSL_KEYFILE",
+        "ALFRED_WEB_SSL_VERIFY",
+        "ALFRED_WEB_AUTH",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    default_cfg = get_launch_config()
+    assert default_cfg["ssl_certfile"] is None
+    assert default_cfg["ssl_keyfile"] is None
+    assert default_cfg["ssl_verify"] is True
+
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    cert.write_text("cert")
+    key.write_text("key")
+
+    monkeypatch.setenv("ALFRED_WEB_SSL_CERTFILE", str(cert))
+    with pytest.raises(ValueError, match="together"):
+        get_launch_config()
+
+    monkeypatch.setenv("ALFRED_WEB_SSL_KEYFILE", str(tmp_path / "missing.pem"))
+    with pytest.raises(ValueError, match="does not exist"):
+        get_launch_config()
+
+    monkeypatch.setenv("ALFRED_WEB_SSL_KEYFILE", str(key))
+    monkeypatch.setenv("ALFRED_WEB_SSL_VERIFY", "false")
+    tls_cfg = get_launch_config()
+    assert tls_cfg["ssl_certfile"] == str(cert)
+    assert tls_cfg["ssl_keyfile"] == str(key)
+    assert tls_cfg["ssl_verify"] is False
+
+    monkeypatch.setenv("ALFRED_WEB_SSL_VERIFY", "maybe")
+    with pytest.raises(ValueError, match="boolean"):
+        get_launch_config()
+
+
+async def test_voice_prompt_change_auto_transcribes_and_sends(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.app import _handle_voice_prompt_change
+
+    audio = tmp_path / "clip.webm"
+    audio.write_bytes(b"fake-webm")
+    image = tmp_path / "photo.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    async def fake_transcribe(entries):
+        assert entries == [str(audio)]
+        return "describe this photo", None
+
+    captured = {}
+
+    async def fake_stream(prompt, **kwargs):
+        captured["prompt"] = prompt
+        captured.update(kwargs)
+        yield {"type": "meta", "session_id": "s-voice", "backend": "alfred-cli"}
+        yield {"type": "delta", "text": "Looks great!"}
+        yield {"type": "done", "result": "completed"}
+
+    monkeypatch.setattr("app.app._transcribe_audio_entries", fake_transcribe)
+    monkeypatch.setattr("app.app.stream_filesystem_agent", fake_stream)
+
+    # Plain text without audio is a fast no-op
+    noop = [
+        item
+        async for item in _handle_voice_prompt_change(
+            {"text": "just typing", "files": []},
+            [],
+            None,
+            None,
+            "auto",
+            [],
+            None,
+            None,
+            "general",
+        )
+    ]
+    assert noop == []
+
+    outputs = [
+        item
+        async for item in _handle_voice_prompt_change(
+            {"text": "Please", "files": [str(image), str(audio)]},
+            [],
+            None,
+            None,
+            "auto",
+            [],
+            None,
+            None,
+            "general",
+        )
+    ]
+
+    assert outputs[0][3] == "running"
+    assert "transcribing" in outputs[0][4].lower()
+    assert captured["prompt"] == "Please describe this photo"
+    assert len(captured["images"]) == 1
+    assert outputs[-1][3] == "done"
+
+
+async def test_voice_prompt_change_preserves_draft_on_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.app import _handle_voice_prompt_change
+
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(b"fake-wav")
+
+    async def fake_transcribe(entries):
+        return "", "whisper backend offline"
+
+    monkeypatch.setattr("app.app._transcribe_audio_entries", fake_transcribe)
+
+    outputs = [
+        item
+        async for item in _handle_voice_prompt_change(
+            {"text": "keep draft", "files": [str(audio)]},
+            [],
+            None,
+            None,
+            "auto",
+            [],
+            None,
+            None,
+            "general",
+        )
+    ]
+
+    assert outputs[-1][3] == "error"
+    assert "whisper backend offline" in outputs[-1][4]
+    assert outputs[-1][9]["value"] == {"text": "keep draft", "files": []}

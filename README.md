@@ -51,7 +51,7 @@ uv run --locked --python 3.12 --extra transcribe --env-file .env python app/app.
 
 If you have `just`, `just install` syncs the same dependencies and `just run` starts the workbench with live reload.
 
-It runs on `http://localhost:8501` by default. For LAN access (for example, from a phone on the same network), set `ALFRED_WEB_HOST=0.0.0.0` and optionally `ALFRED_WEB_AUTH=username:password`, then launch with `just serve` (or `uv run --no-sync --env-file .env python app/app.py`).
+It runs on `http://localhost:8501` by default. For LAN access (for example, from a phone on the same network), set `ALFRED_WEB_HOST=0.0.0.0`, optionally `ALFRED_WEB_AUTH=username:password`, and optional local TLS (`ALFRED_WEB_SSL_CERTFILE`, `ALFRED_WEB_SSL_KEYFILE`, `ALFRED_WEB_SSL_VERIFY=false` for phone mic access), then launch with `just serve` (or `uv run --no-sync --env-file .env python app/app.py`).
 
 ## Python development checks
 
