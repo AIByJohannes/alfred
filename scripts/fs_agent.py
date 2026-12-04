@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from models import (
     FS_AGENT_BACKEND_AUTO,
@@ -51,14 +52,17 @@ async def stream_filesystem_agent(
     }
     if images:
         request_payload["images"] = images
-    async for payload in relay_acp_subprocess(
-        command,
-        session_dir=session_dir,
-        request_payload=request_payload,
-        cwd=cwd,
-    ):
-        payload.setdefault("session_id", session_id)
-        yield payload
+    async with aclosing(
+        relay_acp_subprocess(
+            command,
+            session_dir=session_dir,
+            request_payload=request_payload,
+            cwd=cwd,
+        )
+    ) as stream:
+        async for payload in stream:
+            payload.setdefault("session_id", session_id)
+            yield payload
 
 
 async def _main() -> None:

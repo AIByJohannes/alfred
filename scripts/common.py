@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import shlex
@@ -109,12 +110,48 @@ def get_messages_path(session_dir: Path) -> Path:
     return session_dir / "messages.ndjson"
 
 
+_IMAGE_EXTENSIONS = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/bmp": ".bmp",
+}
+
+
+def _persist_request_images(session_dir: Path, request_payload: dict[str, Any]) -> list[str]:
+    raw_images = request_payload.get("images")
+    if not isinstance(raw_images, list) or not raw_images:
+        return []
+    uploads_dir = session_dir / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    saved_refs: list[str] = []
+    batch_id = f"{timestamp()}-{uuid4().hex[:8]}"
+    for idx, image in enumerate(raw_images):
+        if not isinstance(image, dict):
+            continue
+        data = image.get("data")
+        if not isinstance(data, str) or not data:
+            continue
+        try:
+            raw_bytes = base64.b64decode(data)
+        except Exception:
+            continue
+        media_type = str(image.get("media_type") or "image/png").lower()
+        ext = _IMAGE_EXTENSIONS.get(media_type, ".png")
+        rel_path = f"uploads/{batch_id}-{idx}{ext}"
+        (session_dir / rel_path).write_bytes(raw_bytes)
+        saved_refs.append(rel_path)
+    return saved_refs
+
+
 def append_message(
     session_dir: Path,
     role: str,
     content: str,
     status: str | None = None,
     image_ref: str | None = None,
+    image_refs: list[str] | None = None,
 ) -> None:
     msg: dict[str, Any] = {
         "role": role,
@@ -122,8 +159,13 @@ def append_message(
     }
     if status:
         msg["status"] = status
-    if image_ref:
-        msg["image_ref"] = image_ref
+    refs = [ref for ref in (image_refs or []) if ref]
+    if image_ref and image_ref not in refs:
+        refs.insert(0, image_ref)
+    if refs:
+        msg["image_ref"] = refs[0]
+        if len(refs) > 1:
+            msg["image_refs"] = refs
     append_jsonl(get_messages_path(session_dir), msg)
 
 
@@ -446,8 +488,15 @@ async def relay_acp_subprocess(
 
     try:
         write_json(session_dir / "request.json", request_payload)
-        if prompt:
-            append_message(session_dir, "user", prompt)
+        saved_images = _persist_request_images(session_dir, request_payload)
+        if prompt or saved_images:
+            append_message(
+                session_dir,
+                "user",
+                prompt,
+                image_ref=saved_images[0] if saved_images else None,
+                image_refs=saved_images or None,
+            )
         process = await asyncio.create_subprocess_exec(
             *command,
             cwd=cwd or str(get_repo_root()),

@@ -374,18 +374,29 @@ def _load_session_into_state(
     run_failed = any(ev.get("type") == "error" for ev in events)
 
     def history_message(msg: dict) -> dict | None:
-        image_b64 = None
-        if msg.get("image_ref"):
-            img_path = session_dir / msg["image_ref"]
+        refs: list[str] = []
+        if isinstance(msg.get("image_refs"), list):
+            refs.extend(str(ref) for ref in msg["image_refs"] if ref)
+        if msg.get("image_ref") and str(msg["image_ref"]) not in refs:
+            refs.insert(0, str(msg["image_ref"]))
+        previews: list[str] = []
+        resolved_root = session_dir.resolve()
+        for ref in refs:
+            img_path = (session_dir / ref).resolve()
+            try:
+                img_path.relative_to(resolved_root)
+            except ValueError:
+                continue
             if img_path.exists():
                 try:
                     image_b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
+                    media_type = _IMAGE_MIME_TYPES.get(img_path.suffix.lower(), "image/png")
+                    previews.append(f"![image](data:{media_type};base64,{image_b64})\n\n")
                 except Exception:
                     pass
         content = str(msg.get("content", ""))
-        if image_b64:
-            prefix = f"![image](data:image/png;base64,{image_b64})\n\n"
-            content = (prefix + content) if content else prefix
+        if previews:
+            content = "".join(previews) + content
         if not content.strip():
             return None
         return {
@@ -949,8 +960,7 @@ async def _handle_send_stream(
     user_content = prompt_str
     if images:
         preview = "".join(
-            f"![image](data:{image['media_type']};base64,{image['data']})\n\n"
-            for image in images[:1]
+            f"![image](data:{image['media_type']};base64,{image['data']})\n\n" for image in images
         )
         user_content = preview + prompt_str
 

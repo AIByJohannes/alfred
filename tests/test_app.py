@@ -1263,3 +1263,100 @@ def test_switching_history_keeps_drafts_and_attachments_with_original_chat(tmp_p
         "files": [str(attachment)],
     }
     assert loaded_a[11] == {}
+
+
+async def test_reopening_chat_restores_sent_images_after_later_turns(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    import sys
+
+    from app.app import _handle_send_stream, _load_session_into_state
+
+    fake_acp = tmp_path / "fake_acp.py"
+    fake_acp.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "sid = None",
+                "for line in sys.stdin:",
+                "    msg = json.loads(line)",
+                "    if msg.get('type') == 'session.start':",
+                "        sid = msg['session_id']",
+                "        meta = {'type': 'meta', 'session_id': sid, 'backend': 'alfred-cli'}",
+                "        print(json.dumps(meta), flush=True)",
+                "    elif msg.get('type') == 'prompt.send':",
+                "        n_img = len(msg.get('images') or [])",
+                "        text = f'Saw {n_img} img: {msg[\"prompt\"]}'",
+                "        print(json.dumps({'type': 'delta', 'content': text}), flush=True)",
+                "        print(json.dumps({'type': 'done', 'result': 'completed'}), flush=True)",
+                "        break",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "scripts.fs_agent.select_fs_agent_backend",
+        lambda _backend: ("alfred-cli", fake_acp),
+    )
+    monkeypatch.setattr(
+        "scripts.fs_agent.build_alfred_acp_command",
+        lambda cwd=None, binary_override=None: [sys.executable, str(fake_acp)],
+    )
+    monkeypatch.setattr(
+        "app.app.session_command",
+        lambda *args: (_ for _ in ()).throw(OSError("no backend cli")),
+    )
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    png_b64 = base64.b64encode(png_bytes).decode("ascii")
+    png_path = tmp_path / "pixel.png"
+    png_path.write_bytes(png_bytes)
+
+    # Turn 1: send prompt with PNG
+    turn1 = [
+        item
+        async for item in _handle_send_stream(
+            {"text": "Describe this PNG", "files": [str(png_path)]},
+            [],
+            None,
+            str(tmp_path),
+            "auto",
+            [],
+            None,
+            None,
+            "general",
+        )
+    ]
+    sid = turn1[-1][5]
+    assert sid is not None
+    assert f"data:image/png;base64,{png_b64}" in turn1[-1][0][0]["content"]
+
+    # Turn 2: follow-up text-only turn overwrites request.json
+    turn2 = [
+        item
+        async for item in _handle_send_stream(
+            {"text": "Follow-up without image", "files": []},
+            turn1[-1][0],
+            None,
+            str(tmp_path),
+            "auto",
+            [],
+            sid,
+            "alfred-cli",
+            "general",
+        )
+    ]
+    assert turn2[-1][3] == "done"
+
+    # Reopen conversation and verify Turn 1 still displays the sent PNG alongside its prompt
+    reopened_msgs = _load_session_into_state(sid, "general")[0]
+    assert [m["role"] for m in reopened_msgs] == ["user", "assistant", "user", "assistant"]
+    assert f"![image](data:image/png;base64,{png_b64})" in reopened_msgs[0]["content"]
+    assert "Describe this PNG" in reopened_msgs[0]["content"]
+    assert reopened_msgs[1]["content"] == "Saw 1 img: Describe this PNG"
+    assert reopened_msgs[2]["content"] == "Follow-up without image"
+    assert "data:image/" not in reopened_msgs[2]["content"]
+    assert reopened_msgs[3]["content"] == "Saw 0 img: Follow-up without image"
