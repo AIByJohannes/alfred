@@ -869,12 +869,43 @@ def test_header_and_inline_rows_prevent_button_wrapping():
     assert ".inline-action-row" in css
 
 
-def test_settings_accordion_uses_custom_chevron_and_recessed_sidebar_styling():
+def test_settings_nav_button_and_dedicated_page_view():
+    from app.app import _show_chat_view, _toggle_settings_view, demo
+
     css = Path("app/style.css").read_text(encoding="utf-8")
-    assert "#settings-accordion > button.label-wrap" in css
-    assert "#settings-accordion button.label-wrap .icon::after" in css
-    assert "#settings-accordion button.label-wrap.open .icon" in css
-    assert "#settings-accordion .gr-accordion" in css
+    assert "#settings-nav-btn" in css
+    assert "#settings-nav-btn::before" in css
+    assert "#settings-nav-btn::after" in css
+    assert "#settings-nav-btn.settings-nav-btn-active" in css
+    assert "#settings-view:not(.hide)" in css
+    assert ".settings-page-wrapper" in css
+    assert "#settings-accordion" not in css
+
+    elem_ids = {
+        getattr(block, "elem_id", None)
+        for block in demo.blocks.values()
+        if getattr(block, "elem_id", None)
+    }
+    assert {"settings-nav-btn", "settings-back-btn", "chat-view", "settings-view"} <= elem_ids
+    assert "settings-accordion" not in elem_ids
+
+    view, chat_upd, settings_upd, nav_upd = _toggle_settings_view("chat")
+    assert view == "settings"
+    assert chat_upd["visible"] is False
+    assert settings_upd["visible"] is True
+    assert "settings-nav-btn-active" in nav_upd["elem_classes"]
+
+    view, chat_upd, settings_upd, nav_upd = _toggle_settings_view("settings")
+    assert view == "chat"
+    assert chat_upd["visible"] is True
+    assert settings_upd["visible"] is False
+    assert nav_upd["elem_classes"] == ["settings-nav-btn"]
+
+    view, chat_upd, settings_upd, nav_upd = _show_chat_view()
+    assert view == "chat"
+    assert chat_upd["visible"] is True
+    assert settings_upd["visible"] is False
+    assert nav_upd["elem_classes"] == ["settings-nav-btn"]
 
 
 def test_workspace_selector_matches_sidebar_accordion_styling():

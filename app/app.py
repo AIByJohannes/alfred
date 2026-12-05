@@ -1402,6 +1402,31 @@ def _delete_workspace(workspace_id: str):
     return gr.update(choices=_workspace_choices(), value=DEFAULT_WORKSPACE_ID)
 
 
+def _view_updates(target: str) -> tuple[str, Any, Any, Any]:
+    normalized = "settings" if target == "settings" else "chat"
+    in_settings = normalized == "settings"
+    return (
+        normalized,
+        gr.update(visible=not in_settings),
+        gr.update(visible=in_settings),
+        gr.update(
+            elem_classes=(
+                ["settings-nav-btn", "settings-nav-btn-active"]
+                if in_settings
+                else ["settings-nav-btn"]
+            )
+        ),
+    )
+
+
+def _toggle_settings_view(current_view: str) -> tuple[str, Any, Any, Any]:
+    return _view_updates("chat" if current_view == "settings" else "settings")
+
+
+def _show_chat_view() -> tuple[str, Any, Any, Any]:
+    return _view_updates("chat")
+
+
 with gr.Blocks(
     title="Alfred",
     fill_height=True,
@@ -1415,6 +1440,7 @@ with gr.Blocks(
     pending_image = gr.State(None)
     pending_image_name = gr.State(None)
     drafts = gr.State({})
+    active_view = gr.State("chat")
 
     with gr.Sidebar(width=280, position="left", open=False, elem_id="sidebar"):
         gr.Markdown("## A.L.F.R.E.D.", elem_id="brand")
@@ -1440,151 +1466,207 @@ with gr.Blocks(
             elem_classes=["history-radio"],
         )
         artifacts_html = gr.HTML(elem_classes=["artifacts-panel"])
-        with gr.Accordion(
+        settings_nav_btn = gr.Button(
             "Settings & tools",
-            open=False,
-            elem_id="settings-accordion",
-        ):
-            cwd = gr.Textbox(
-                label="Working Directory (optional)",
-                placeholder="/path/to/repo",
-                elem_classes=["agent-settings-card"],
-            )
-            fs_backend = gr.Dropdown(
-                choices=["auto", "alfred-cli"],
-                value="auto",
-                label="Agent Backend",
-                elem_classes=["agent-settings-card"],
-            )
-            with gr.Row(elem_classes=["workspace-create-row"]):
-                workspace_name = gr.Textbox(
-                    placeholder="New workspace",
-                    show_label=False,
-                    container=False,
-                    min_width=0,
-                    elem_classes=["workspace-name-input"],
-                )
-                create_workspace_btn = gr.Button(
-                    "+",
-                    size="sm",
-                    scale=0,
-                    elem_id="create_workspace_btn",
-                    min_width=36,
-                )
-            with gr.Accordion("Manage workspace", open=False):
-                workspace_title = gr.Textbox(label="Workspace name")
-                with gr.Row(elem_classes=["inline-action-row"]):
-                    rename_workspace_btn = gr.Button("Rename", size="sm", min_width=0)
-                    delete_workspace_btn = gr.Button(
-                        "Delete empty",
-                        size="sm",
-                        min_width=0,
-                        elem_classes=["btn-secondary-custom"],
-                    )
-            with gr.Accordion("Rename conversation", open=False):
-                conversation_title = gr.Textbox(label="Conversation title")
-                rename_chat_btn = gr.Button("Rename conversation", size="sm", min_width=0)
-            with gr.Accordion("Full tool trace", open=False):
-                with gr.Row(elem_classes=["inline-action-row"]):
-                    inspect_trace_btn = gr.Button("Refresh", size="sm", min_width=0)
-                    trace_download = gr.DownloadButton("Download", size="sm", min_width=0)
-                trace_code = gr.Code(
-                    language="json", label="Exact recorded payloads", interactive=False
-                )
-            with gr.Accordion(
-                "Voice upload & fallback",
-                open=False,
-                elem_classes=["voice-accordion"],
-            ):
-                with gr.Row(elem_classes=["voice-row"]):
-                    audio_upload = gr.UploadButton(
-                        "Upload audio",
-                        file_types=["audio"],
-                        size="sm",
-                        min_width=0,
-                        elem_classes=["toolbar-file-upload"],
-                    )
-                    voice_audio = gr.Audio(
-                        sources=["microphone"],
-                        type="filepath",
-                        label="Record",
-                        show_label=True,
-                        elem_classes=["voice-audio"],
-                    )
-                    pending_html = gr.HTML(elem_classes=["pending-upload"])
-            clear_btn = gr.Button(
-                "Reset transcript",
-                size="sm",
-                elem_classes=["btn-secondary-custom", "w-100"],
-            )
+            variant="secondary",
+            elem_id="settings-nav-btn",
+            elem_classes=["settings-nav-btn"],
+        )
 
     with gr.Column(elem_id="main-chat"):
-        with gr.Row(elem_classes=["header-row"]):
-            gr.Markdown("# Alfred", elem_classes=["header-title"])
-            fork_btn = gr.Button(
-                "Fork",
-                size="sm",
-                visible=False,
-                scale=0,
-                min_width=0,
-                elem_classes=["btn-secondary-custom", "header-action-btn"],
-            )
-            header_new_btn = gr.Button(
-                "+ New",
-                size="sm",
-                scale=0,
-                min_width=0,
-                elem_classes=["btn-secondary-custom", "header-action-btn"],
-            )
+        with gr.Column(visible=True, elem_id="chat-view") as chat_view:
+            with gr.Row(elem_classes=["header-row"]):
+                gr.Markdown("# Alfred", elem_classes=["header-title"])
+                fork_btn = gr.Button(
+                    "Fork",
+                    size="sm",
+                    visible=False,
+                    scale=0,
+                    min_width=0,
+                    elem_classes=["btn-secondary-custom", "header-action-btn"],
+                )
+                header_new_btn = gr.Button(
+                    "+ New",
+                    size="sm",
+                    scale=0,
+                    min_width=0,
+                    elem_classes=["btn-secondary-custom", "header-action-btn"],
+                )
 
-        with gr.Column(elem_classes=["chat-center-wrapper"]):
-            placeholder = (
-                "### Alfred\n\n"
-                "*Algorithmic Life-form Feigning Real Emotional Depth.*\n\n"
-                "Ask a question, attach an image, or tap the mic below."
-            )
-            chatbot = gr.Chatbot(
-                placeholder=placeholder,
-                elem_id="chatbot",
-                container=False,
-                show_label=False,
-                buttons=["copy"],
-                allow_tags=False,
-                avatar_images=(None, None),
-                autoscroll=True,
-            )
+            with gr.Column(elem_classes=["chat-center-wrapper"]):
+                placeholder = (
+                    "### Alfred\n\n"
+                    "*Algorithmic Life-form Feigning Real Emotional Depth.*\n\n"
+                    "Ask a question, attach an image, or tap the mic below."
+                )
+                chatbot = gr.Chatbot(
+                    placeholder=placeholder,
+                    elem_id="chatbot",
+                    container=False,
+                    show_label=False,
+                    buttons=["copy"],
+                    allow_tags=False,
+                    avatar_images=(None, None),
+                    autoscroll=True,
+                )
 
-            status_html = gr.HTML(
-                value="",
-                elem_classes=["status-slot"],
-            )
+                status_html = gr.HTML(
+                    value="",
+                    elem_classes=["status-slot"],
+                )
 
-            clarification_id = gr.State(None)
-            with gr.Group(
-                visible=False, elem_classes=["clarification-card"]
-            ) as clarification_panel:
-                clarification_text = gr.Markdown()
-                clarification_choice = gr.Radio(label="Choose an answer", choices=[])
-                clarification_custom = gr.Textbox(label="Or write your own answer")
-                with gr.Row(elem_classes=["inline-action-row"]):
-                    clarification_submit = gr.Button(
-                        "Submit answer", variant="primary", size="sm", min_width=0
+                clarification_id = gr.State(None)
+                with gr.Group(
+                    visible=False, elem_classes=["clarification-card"]
+                ) as clarification_panel:
+                    clarification_text = gr.Markdown()
+                    clarification_choice = gr.Radio(label="Choose an answer", choices=[])
+                    clarification_custom = gr.Textbox(label="Or write your own answer")
+                    with gr.Row(elem_classes=["inline-action-row"]):
+                        clarification_submit = gr.Button(
+                            "Submit answer", variant="primary", size="sm", min_width=0
+                        )
+                        clarification_cancel = gr.Button("Cancel question", size="sm", min_width=0)
+
+                prompt = gr.MultimodalTextbox(
+                    placeholder="Message Alfred...",
+                    file_types=["image", "audio"],
+                    file_count="multiple",
+                    sources=["upload", "microphone"],
+                    lines=1,
+                    max_lines=7,
+                    show_label=False,
+                    autofocus=True,
+                    elem_id="input-container",
+                    submit_btn=True,
+                    stop_btn=False,
+                )
+
+        with gr.Column(visible=False, elem_id="settings-view") as settings_view:
+            with gr.Row(elem_classes=["header-row"]):
+                gr.Markdown("# Settings & tools", elem_classes=["header-title"])
+                settings_back_btn = gr.Button(
+                    "← Back to chat",
+                    size="sm",
+                    scale=0,
+                    min_width=0,
+                    elem_id="settings-back-btn",
+                    elem_classes=["btn-secondary-custom", "header-action-btn"],
+                )
+
+            with gr.Column(elem_classes=["settings-page-wrapper"]):
+                with gr.Column(elem_classes=["settings-section"]):
+                    gr.Markdown("### Agent & runtime", elem_classes=["settings-section-heading"])
+                    with gr.Row(elem_classes=["settings-grid-row"]):
+                        cwd = gr.Textbox(
+                            label="Working Directory (optional)",
+                            placeholder="/path/to/repo",
+                            elem_classes=["agent-settings-card"],
+                        )
+                        fs_backend = gr.Dropdown(
+                            choices=["auto", "alfred-cli"],
+                            value="auto",
+                            label="Agent Backend",
+                            elem_classes=["agent-settings-card"],
+                        )
+
+                with gr.Column(elem_classes=["settings-section"]):
+                    gr.Markdown("### Workspaces", elem_classes=["settings-section-heading"])
+                    with gr.Row(elem_classes=["workspace-create-row"]):
+                        workspace_name = gr.Textbox(
+                            placeholder="New workspace",
+                            show_label=False,
+                            container=False,
+                            min_width=0,
+                            elem_classes=["workspace-name-input"],
+                        )
+                        create_workspace_btn = gr.Button(
+                            "+",
+                            size="sm",
+                            scale=0,
+                            elem_id="create_workspace_btn",
+                            min_width=36,
+                        )
+                    workspace_title = gr.Textbox(
+                        label="Workspace name",
+                        placeholder="Rename selected workspace",
                     )
-                    clarification_cancel = gr.Button("Cancel question", size="sm", min_width=0)
+                    with gr.Row(elem_classes=["inline-action-row"]):
+                        rename_workspace_btn = gr.Button("Rename", size="sm", min_width=0)
+                        delete_workspace_btn = gr.Button(
+                            "Delete empty",
+                            size="sm",
+                            min_width=0,
+                            elem_classes=["btn-secondary-custom"],
+                        )
 
-            prompt = gr.MultimodalTextbox(
-                placeholder="Message Alfred...",
-                file_types=["image", "audio"],
-                file_count="multiple",
-                sources=["upload", "microphone"],
-                lines=1,
-                max_lines=7,
-                show_label=False,
-                autofocus=True,
-                elem_id="input-container",
-                submit_btn=True,
-                stop_btn=False,
-            )
+                with gr.Column(elem_classes=["settings-section"]):
+                    gr.Markdown(
+                        "### Current conversation",
+                        elem_classes=["settings-section-heading"],
+                    )
+                    conversation_title = gr.Textbox(
+                        label="Conversation title",
+                        placeholder="Rename active conversation",
+                    )
+                    with gr.Row(elem_classes=["inline-action-row"]):
+                        rename_chat_btn = gr.Button("Rename conversation", size="sm", min_width=0)
+                        clear_btn = gr.Button(
+                            "Reset transcript",
+                            size="sm",
+                            min_width=0,
+                            elem_classes=["btn-secondary-custom"],
+                        )
+
+                with gr.Column(elem_classes=["settings-section"]):
+                    gr.Markdown("### Full tool trace", elem_classes=["settings-section-heading"])
+                    with gr.Row(elem_classes=["inline-action-row"]):
+                        inspect_trace_btn = gr.Button("Refresh", size="sm", min_width=0)
+                        trace_download = gr.DownloadButton("Download", size="sm", min_width=0)
+                    trace_code = gr.Code(
+                        language="json",
+                        label="Exact recorded payloads",
+                        interactive=False,
+                    )
+
+                with gr.Accordion(
+                    "Voice upload & fallback",
+                    open=False,
+                    elem_classes=["voice-accordion", "settings-voice-accordion"],
+                ):
+                    with gr.Row(elem_classes=["voice-row"]):
+                        audio_upload = gr.UploadButton(
+                            "Upload audio",
+                            file_types=["audio"],
+                            size="sm",
+                            min_width=0,
+                            elem_classes=["toolbar-file-upload"],
+                        )
+                        voice_audio = gr.Audio(
+                            sources=["microphone"],
+                            type="filepath",
+                            label="Record",
+                            show_label=True,
+                            elem_classes=["voice-audio"],
+                        )
+                        pending_html = gr.HTML(elem_classes=["pending-upload"])
+
+    _view_outputs = [active_view, chat_view, settings_view, settings_nav_btn]
+    settings_nav_btn.click(
+        _toggle_settings_view,
+        inputs=[active_view],
+        outputs=_view_outputs,
+        queue=False,
+        show_progress="hidden",
+        api_visibility="private",
+    )
+    settings_back_btn.click(
+        _show_chat_view,
+        outputs=_view_outputs,
+        queue=False,
+        show_progress="hidden",
+        api_visibility="private",
+    )
 
     inspect_trace_btn.click(
         _inspect_trace,
@@ -1740,6 +1822,12 @@ with gr.Blocks(
                 chatbot,
             ],
             api_visibility="private",
+        ).success(
+            _show_chat_view,
+            outputs=_view_outputs,
+            queue=False,
+            show_progress="hidden",
+            api_visibility="private",
         )
     clear_btn.click(
         lambda workspace_id, sid, run_status, current_prompt, current_drafts: _clear_state(
@@ -1807,6 +1895,12 @@ with gr.Blocks(
             drafts,
         ],
         api_visibility="private",
+    ).success(
+        _show_chat_view,
+        outputs=_view_outputs,
+        queue=False,
+        show_progress="hidden",
+        api_visibility="private",
     )
 
     # Audio file upload -> transcribe to prompt
@@ -1815,6 +1909,12 @@ with gr.Blocks(
         inputs=[audio_upload, prompt],
         outputs=[prompt, status, status_detail],
         api_visibility="private",
+    ).success(
+        _show_chat_view,
+        outputs=_view_outputs,
+        queue=False,
+        show_progress="hidden",
+        api_visibility="private",
     )
 
     # Microphone recording -> transcribe to prompt
@@ -1822,6 +1922,12 @@ with gr.Blocks(
         _transcribe_and_fill,
         inputs=[voice_audio, prompt],
         outputs=[prompt, status, status_detail],
+        api_visibility="private",
+    ).success(
+        _show_chat_view,
+        outputs=_view_outputs,
+        queue=False,
+        show_progress="hidden",
         api_visibility="private",
     )
 
