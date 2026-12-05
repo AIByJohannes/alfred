@@ -861,6 +861,14 @@ def test_settings_accordion_uses_custom_chevron_and_recessed_sidebar_styling():
     assert "#settings-accordion .gr-accordion" in css
 
 
+def test_workspace_selector_matches_sidebar_accordion_styling():
+    css = Path("app/style.css").read_text(encoding="utf-8")
+    assert "#workspace-selector .wrap-inner" in css
+    assert "#workspace-selector .secondary-wrap::before" in css
+    assert "#workspace-selector .icon-wrap::after" in css
+    assert "#workspace-selector .options" in css
+
+
 def test_launch_config_supports_tls_and_validates_pairs(tmp_path, monkeypatch):
     import pytest
 

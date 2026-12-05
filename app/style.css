@@ -143,6 +143,206 @@ div.column:has(> #main-chat) {
   filter: brightness(1.08);
 }
 
+/* ── Workspace selector (matches #settings-accordion) ── */
+
+/* Gradio wraps standalone Dropdowns in a .form card; strip that outer box so
+   the Workspace trigger sits directly on the sidebar like #settings-accordion. */
+#sidebar .form:has(> #workspace-selector) {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  overflow: visible !important;
+}
+
+#workspace-selector {
+  margin: 0.55rem 0 0.25rem 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+#workspace-selector [data-testid="block-info"] {
+  display: block !important;
+  font-size: 0.72rem !important;
+  font-weight: 600 !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.08em !important;
+  color: var(--text-muted) !important;
+  margin: 0 0 0.35rem 0 !important;
+  padding: 0 !important;
+}
+
+#workspace-selector .wrap {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+
+#workspace-selector .wrap-inner {
+  padding: 0.12rem 0.8rem !important;
+  background: rgba(255, 255, 255, 0.03) !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+  cursor: pointer !important;
+  transition: background-color 0.16s ease, border-color 0.16s ease !important;
+}
+
+#workspace-selector .wrap-inner:hover {
+  background: rgba(255, 255, 255, 0.05) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+#workspace-selector .wrap-inner.show_options,
+#workspace-selector .wrap-inner:focus-within {
+  background: rgba(255, 255, 255, 0.045) !important;
+  border-color: rgba(97, 175, 239, 0.45) !important;
+  box-shadow: 0 0 0 2px rgba(97, 175, 239, 0.14) !important;
+}
+
+#workspace-selector .secondary-wrap {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.52rem !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+#workspace-selector .secondary-wrap::before {
+  content: "" !important;
+  display: inline-block !important;
+  width: 15px !important;
+  height: 15px !important;
+  flex-shrink: 0 !important;
+  background-color: var(--text-muted) !important;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E")
+    center / contain no-repeat !important;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E")
+    center / contain no-repeat !important;
+  transition: background-color 0.15s ease !important;
+}
+
+#workspace-selector .wrap-inner:hover .secondary-wrap::before,
+#workspace-selector .wrap-inner.show_options .secondary-wrap::before,
+#workspace-selector .wrap-inner:focus-within .secondary-wrap::before {
+  background-color: var(--accent) !important;
+}
+
+#sidebar #workspace-selector input[role="combobox"] {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+  padding: 0.5rem 0 !important;
+  border-radius: 0 !important;
+  color: #d4d4d8 !important;
+  font-size: 0.84rem !important;
+  font-weight: 500 !important;
+  letter-spacing: 0.01em !important;
+  cursor: pointer !important;
+}
+
+#sidebar #workspace-selector .wrap-inner:hover input[role="combobox"],
+#sidebar #workspace-selector .wrap-inner.show_options input[role="combobox"] {
+  color: #ffffff !important;
+}
+
+#workspace-selector .icon-wrap {
+  position: static !important;
+  transform: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  align-self: center !important;
+  width: 16px !important;
+  height: 16px !important;
+  margin: 0 0 0 auto !important;
+  padding: 0 !important;
+  flex-shrink: 0 !important;
+  color: var(--text-muted) !important;
+  transition: color 0.15s ease !important;
+}
+
+#workspace-selector .icon-wrap svg.dropdown-arrow {
+  display: none !important;
+}
+
+#workspace-selector .icon-wrap::after {
+  content: "" !important;
+  display: block !important;
+  width: 14px !important;
+  height: 14px !important;
+  background-color: currentColor !important;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    center / contain no-repeat !important;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    center / contain no-repeat !important;
+  transition: transform 0.18s ease !important;
+}
+
+#workspace-selector .wrap-inner:hover .icon-wrap,
+#workspace-selector .wrap-inner.show_options .icon-wrap {
+  color: var(--text) !important;
+}
+
+#workspace-selector .wrap-inner.show_options .icon-wrap::after {
+  transform: rotate(180deg) !important;
+}
+
+#workspace-selector .options {
+  margin-top: 0.35rem !important;
+  padding: 0.3rem !important;
+  background: #1c1c1e !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45) !important;
+}
+
+#workspace-selector .options ul.option-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0.15rem !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+#workspace-selector .options li.item {
+  width: 100% !important;
+  padding: 0.48rem 0.65rem !important;
+  border-radius: 8px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: #cfcfcf !important;
+  font-size: 0.84rem !important;
+  font-weight: 400 !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.45rem !important;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease !important;
+}
+
+#workspace-selector .options li.item:hover,
+#workspace-selector .options li.item.active {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #ffffff !important;
+}
+
+#workspace-selector .options li.item.selected {
+  background: rgba(97, 175, 239, 0.14) !important;
+  border-color: rgba(97, 175, 239, 0.32) !important;
+  color: #ffffff !important;
+  font-weight: 500 !important;
+}
+
+#workspace-selector .options li.item .inner-item {
+  color: var(--accent) !important;
+  font-weight: 600 !important;
+}
+
 #settings-accordion {
   margin-top: 0.75rem !important;
   padding: 0 !important;

@@ -1428,6 +1428,7 @@ with gr.Blocks(
             choices=_workspace_choices(),
             value=DEFAULT_WORKSPACE_ID,
             label="Workspace",
+            elem_id="workspace-selector",
             elem_classes=["agent-settings-card"],
         )
         gr.Markdown("### History", elem_classes=["sidebar-section-title"])
