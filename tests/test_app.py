@@ -845,6 +845,22 @@ def test_theme_uses_local_inter_fonts_without_external_stylesheets():
     assert theme._stylesheets == []
 
 
+def test_theme_and_css_use_atom_one_dark_palette():
+    from app.app import _build_theme
+
+    theme_css = _build_theme()._get_theme_css().lower()
+    style_css = Path("app/style.css").read_text(encoding="utf-8").lower()
+    for token in ("#282c34", "#21252b", "#2c313c", "#abb2bf", "#61afef"):
+        assert token in theme_css
+    for token in (
+        "--bg: #282c34",
+        "--sidebar-bg: #21252b",
+        "--panel: #2c313c",
+        "--accent: #61afef",
+    ):
+        assert token in style_css
+
+
 def test_header_and_inline_rows_prevent_button_wrapping():
     css = Path("app/style.css").read_text(encoding="utf-8")
     assert ".header-row" in css

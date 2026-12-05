@@ -4,17 +4,17 @@
    supported Gradio upgrades cannot silently break the layout. */
 
 :root {
-  --bg: #171717;
-  --bg-secondary: #1b1b1b;
-  --panel: #212121;
-  --panel-border: rgba(255, 255, 255, 0.08);
-  --text: #ececec;
-  --text-muted: #9ca3af;
+  --bg: #282c34;
+  --bg-secondary: #21252b;
+  --panel: #2c313c;
+  --panel-border: rgba(171, 178, 191, 0.14);
+  --text: #d7dae0;
+  --text-muted: #7f848e;
   --accent: #61afef;
   --success: #98c379;
   --danger: #e06c75;
-  --sidebar-bg: #121212;
-  --input-bg: #242424;
+  --sidebar-bg: #21252b;
+  --input-bg: #2c313a;
   --radius: 14px;
 }
 
@@ -44,11 +44,11 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(171, 178, 191, 0.22);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
+  background: rgba(171, 178, 191, 0.36);
 }
 
 footer,
@@ -107,8 +107,8 @@ div.column:has(> #main-chat) {
 }
 
 #sidebar .toggle-button:hover {
-  background: #2b2b2b !important;
-  border-color: rgba(255, 255, 255, 0.18) !important;
+  background: #353b45 !important;
+  border-color: rgba(171, 178, 191, 0.28) !important;
 }
 
 #brand h2 {
@@ -130,7 +130,7 @@ div.column:has(> #main-chat) {
 #new_session_btn {
   width: 100% !important;
   background: var(--accent) !important;
-  color: #0f141a !important;
+  color: #181a1f !important;
   border: none !important;
   border-radius: 10px !important;
   padding: 0.55rem 0.85rem !important;
@@ -184,7 +184,7 @@ div.column:has(> #main-chat) {
 
 #workspace-selector .wrap-inner {
   padding: 0.12rem 0.8rem !important;
-  background: rgba(255, 255, 255, 0.03) !important;
+  background: rgba(171, 178, 191, 0.05) !important;
   border: 1px solid var(--panel-border) !important;
   border-radius: 12px !important;
   box-shadow: none !important;
@@ -193,15 +193,15 @@ div.column:has(> #main-chat) {
 }
 
 #workspace-selector .wrap-inner:hover {
-  background: rgba(255, 255, 255, 0.05) !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
+  background: rgba(171, 178, 191, 0.09) !important;
+  border-color: rgba(171, 178, 191, 0.26) !important;
 }
 
 #workspace-selector .wrap-inner.show_options,
 #workspace-selector .wrap-inner:focus-within {
-  background: rgba(255, 255, 255, 0.045) !important;
-  border-color: rgba(97, 175, 239, 0.45) !important;
-  box-shadow: 0 0 0 2px rgba(97, 175, 239, 0.14) !important;
+  background: rgba(171, 178, 191, 0.08) !important;
+  border-color: rgba(97, 175, 239, 0.5) !important;
+  box-shadow: 0 0 0 2px rgba(97, 175, 239, 0.16) !important;
 }
 
 #workspace-selector .secondary-wrap {
@@ -239,7 +239,7 @@ div.column:has(> #main-chat) {
   margin: 0 !important;
   padding: 0.5rem 0 !important;
   border-radius: 0 !important;
-  color: #d4d4d8 !important;
+  color: #abb2bf !important;
   font-size: 0.84rem !important;
   font-weight: 500 !important;
   letter-spacing: 0.01em !important;
@@ -248,7 +248,7 @@ div.column:has(> #main-chat) {
 
 #sidebar #workspace-selector .wrap-inner:hover input[role="combobox"],
 #sidebar #workspace-selector .wrap-inner.show_options input[role="combobox"] {
-  color: #ffffff !important;
+  color: #e6eaf2 !important;
 }
 
 #workspace-selector .icon-wrap {
@@ -296,8 +296,8 @@ div.column:has(> #main-chat) {
 #workspace-selector .options {
   margin-top: 0.35rem !important;
   padding: 0.3rem !important;
-  background: #1c1c1e !important;
-  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  background: #21252b !important;
+  border: 1px solid rgba(171, 178, 191, 0.18) !important;
   border-radius: 12px !important;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45) !important;
 }
@@ -316,7 +316,7 @@ div.column:has(> #main-chat) {
   border-radius: 8px !important;
   border: 1px solid transparent !important;
   background: transparent !important;
-  color: #cfcfcf !important;
+  color: #abb2bf !important;
   font-size: 0.84rem !important;
   font-weight: 400 !important;
   display: flex !important;
@@ -327,14 +327,14 @@ div.column:has(> #main-chat) {
 
 #workspace-selector .options li.item:hover,
 #workspace-selector .options li.item.active {
-  background: rgba(255, 255, 255, 0.06) !important;
-  color: #ffffff !important;
+  background: rgba(171, 178, 191, 0.1) !important;
+  color: #e6eaf2 !important;
 }
 
 #workspace-selector .options li.item.selected {
-  background: rgba(97, 175, 239, 0.14) !important;
-  border-color: rgba(97, 175, 239, 0.32) !important;
-  color: #ffffff !important;
+  background: rgba(97, 175, 239, 0.16) !important;
+  border-color: rgba(97, 175, 239, 0.36) !important;
+  color: #e6eaf2 !important;
   font-weight: 500 !important;
 }
 
@@ -346,7 +346,7 @@ div.column:has(> #main-chat) {
 #settings-accordion {
   margin-top: 0.75rem !important;
   padding: 0 !important;
-  background: rgba(255, 255, 255, 0.03) !important;
+  background: rgba(171, 178, 191, 0.05) !important;
   border: 1px solid var(--panel-border) !important;
   border-radius: 12px !important;
   box-shadow: none !important;
@@ -355,13 +355,13 @@ div.column:has(> #main-chat) {
 }
 
 #settings-accordion:hover {
-  background: rgba(255, 255, 255, 0.05) !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
+  background: rgba(171, 178, 191, 0.09) !important;
+  border-color: rgba(171, 178, 191, 0.26) !important;
 }
 
 #settings-accordion:has(> button.label-wrap.open) {
-  background: rgba(255, 255, 255, 0.035) !important;
-  border-color: rgba(255, 255, 255, 0.14) !important;
+  background: rgba(171, 178, 191, 0.06) !important;
+  border-color: rgba(171, 178, 191, 0.22) !important;
 }
 
 #settings-accordion > button.label-wrap {
@@ -374,7 +374,7 @@ div.column:has(> #main-chat) {
   gap: 0.5rem !important;
   background: transparent !important;
   border: none !important;
-  color: #d4d4d8 !important;
+  color: #abb2bf !important;
   font-size: 0.84rem !important;
   font-weight: 500 !important;
   letter-spacing: 0.01em !important;
@@ -384,11 +384,11 @@ div.column:has(> #main-chat) {
 
 #settings-accordion > button.label-wrap:hover,
 #settings-accordion > button.label-wrap.open {
-  color: #ffffff !important;
+  color: #e6eaf2 !important;
 }
 
 #settings-accordion > button.label-wrap.open {
-  background: rgba(255, 255, 255, 0.025) !important;
+  background: rgba(171, 178, 191, 0.05) !important;
   border-bottom: 1px solid var(--panel-border) !important;
 }
 
@@ -466,8 +466,8 @@ div.column:has(> #main-chat) {
 #settings-accordion .gr-accordion,
 #settings-accordion .gr-accordion.voice-accordion {
   padding: 0 !important;
-  background: rgba(255, 255, 255, 0.02) !important;
-  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  background: rgba(171, 178, 191, 0.04) !important;
+  border: 1px solid rgba(171, 178, 191, 0.11) !important;
   border-radius: 10px !important;
   box-shadow: none !important;
   overflow: hidden !important;
@@ -476,8 +476,8 @@ div.column:has(> #main-chat) {
 
 #settings-accordion .gr-accordion:hover,
 #settings-accordion .gr-accordion.voice-accordion:hover {
-  background: rgba(255, 255, 255, 0.04) !important;
-  border-color: rgba(255, 255, 255, 0.12) !important;
+  background: rgba(171, 178, 191, 0.08) !important;
+  border-color: rgba(171, 178, 191, 0.2) !important;
 }
 
 #settings-accordion .gr-accordion > button.label-wrap {
@@ -504,7 +504,7 @@ div.column:has(> #main-chat) {
 }
 
 #settings-accordion .gr-accordion > button.label-wrap.open {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  border-bottom: 1px solid rgba(171, 178, 191, 0.11) !important;
 }
 
 #settings-accordion .gr-accordion > [data-testid="accordion-content"] {
@@ -545,7 +545,7 @@ div.column:has(> #main-chat) {
   background: transparent !important;
   border: 1px solid transparent !important;
   border-radius: 10px !important;
-  color: #cfcfcf !important;
+  color: #abb2bf !important;
   font-size: 0.84rem !important;
   line-height: 1.35 !important;
   text-align: left !important;
@@ -572,14 +572,14 @@ div.column:has(> #main-chat) {
 }
 
 .history-radio label:hover {
-  background: rgba(255, 255, 255, 0.06) !important;
-  color: #ffffff !important;
+  background: rgba(171, 178, 191, 0.09) !important;
+  color: #e6eaf2 !important;
 }
 
 .history-radio label:has(input:checked) {
-  background: rgba(97, 175, 239, 0.14) !important;
-  border-color: rgba(97, 175, 239, 0.38) !important;
-  color: #ffffff !important;
+  background: rgba(97, 175, 239, 0.16) !important;
+  border-color: rgba(97, 175, 239, 0.42) !important;
+  color: #e6eaf2 !important;
   font-weight: 500 !important;
 }
 
@@ -728,7 +728,7 @@ div.column:has(> #main-chat) {
   border-radius: 999px !important;
   border: 1px solid var(--panel-border) !important;
   color: var(--text-muted) !important;
-  background: rgba(255, 255, 255, 0.03) !important;
+  background: rgba(171, 178, 191, 0.05) !important;
 }
 
 .status-banner.status-running {
@@ -805,7 +805,7 @@ div.column:has(> #main-chat) {
 }
 
 .toolbar-file-upload button:hover {
-  background: rgba(255, 255, 255, 0.06) !important;
+  background: rgba(171, 178, 191, 0.09) !important;
   color: var(--text) !important;
 }
 
@@ -825,15 +825,15 @@ div.column:has(> #main-chat) {
 }
 
 .btn-secondary-custom:hover {
-  background: rgba(255, 255, 255, 0.06) !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
+  background: rgba(171, 178, 191, 0.09) !important;
+  border-color: rgba(171, 178, 191, 0.24) !important;
   color: var(--text) !important;
 }
 
 /* ── Artifacts ───────────────────────────────────────── */
 
 .artifact-card {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(171, 178, 191, 0.05);
   border: 1px dashed rgba(97, 175, 239, 0.3);
   border-radius: 10px;
   padding: 0.5rem 0.75rem;
