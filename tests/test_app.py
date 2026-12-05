@@ -853,6 +853,14 @@ def test_header_and_inline_rows_prevent_button_wrapping():
     assert ".inline-action-row" in css
 
 
+def test_settings_accordion_uses_custom_chevron_and_recessed_sidebar_styling():
+    css = Path("app/style.css").read_text(encoding="utf-8")
+    assert "#settings-accordion > button.label-wrap" in css
+    assert "#settings-accordion button.label-wrap .icon::after" in css
+    assert "#settings-accordion button.label-wrap.open .icon" in css
+    assert "#settings-accordion .gr-accordion" in css
+
+
 def test_launch_config_supports_tls_and_validates_pairs(tmp_path, monkeypatch):
     import pytest
 

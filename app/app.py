@@ -1440,7 +1440,7 @@ with gr.Blocks(
         )
         artifacts_html = gr.HTML(elem_classes=["artifacts-panel"])
         with gr.Accordion(
-            "⚙ Settings & tools",
+            "Settings & tools",
             open=False,
             elem_id="settings-accordion",
         ):
@@ -1491,7 +1491,7 @@ with gr.Blocks(
                     language="json", label="Exact recorded payloads", interactive=False
                 )
             with gr.Accordion(
-                "🎤 Voice upload & fallback",
+                "Voice upload & fallback",
                 open=False,
                 elem_classes=["voice-accordion"],
             ):
