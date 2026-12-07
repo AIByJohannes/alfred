@@ -1526,3 +1526,198 @@ def test_merge_handles_repeated_prompts_and_unpersisted_web_errors():
         ("user", "Hello"),
         ("assistant", "Startup failed"),
     ]
+
+
+def test_backend_message_rendering_preserves_tool_calls_and_results_in_order():
+    from app.app import _render_backend_messages
+
+    backend = [
+        {"role": "system", "content": "You are Alfred."},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": "YWJj"},
+                }
+            ],
+        },
+        {"role": "user", "content": "Inspect README"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Reading README now."},
+                {"type": "tool_use", "id": "call_1", "name": "Read", "input": {"path": "README"}},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "call_1",
+                    "content": "hello world",
+                    "is_error": False,
+                }
+            ],
+        },
+        {"role": "assistant", "content": "All set."},
+    ]
+
+    rendered = _render_backend_messages(backend)
+    assert [(m["role"], m.get("kind")) for m in rendered] == [
+        ("user", None),
+        ("assistant", None),
+        ("assistant", "tool"),
+        ("assistant", "tool"),
+        ("assistant", None),
+    ]
+    assert "![image](data:image/png;base64,YWJj)" in rendered[0]["content"]
+    assert "Inspect README" in rendered[0]["content"]
+    assert rendered[1]["content"] == "Reading README now."
+    assert "🔧 **Read**" in rendered[2]["content"]
+    assert "✅ **Read**" in rendered[3]["content"]
+    assert "hello world" in rendered[3]["content"]
+    assert rendered[4]["content"] == "All set."
+
+
+def test_failed_navigation_preserves_prior_selection_and_resets_radio(tmp_path, monkeypatch):
+    import gradio as gr
+
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.app import _load_session_into_state
+
+    prior_sid = "20261207T100000Z-keep"
+    _write_session(tmp_path, prior_sid, "Keep me")
+
+    def fake_session_command(*args):
+        if args[0] == "show":
+            if args[1] == "hidden-chat":
+                raise RuntimeError("Conversation is deleted; restore it first")
+            raise RuntimeError("Conversation does not exist")
+        return []
+
+    monkeypatch.setattr("app.app.session_command", fake_session_command)
+
+    for bad_sid in ("missing-chat", "../escape"):
+        result = _load_session_into_state(
+            bad_sid,
+            "general",
+            current_sid=prior_sid,
+            current_status="idle",
+            current_prompt={"text": "unsent draft", "files": []},
+            drafts={"other": {"text": "x", "files": []}},
+        )
+        assert result[0] == gr.skip()
+        assert result[2] == gr.skip()
+        assert result[3] == "error"
+        assert "previous selection is preserved" in result[4]
+        assert result[8]["value"] == prior_sid
+        assert result[9] == gr.skip()
+        assert result[10] == gr.skip()
+        assert result[11] == gr.skip()
+
+    deleted_result = _load_session_into_state(
+        "hidden-chat",
+        "general",
+        current_sid=prior_sid,
+        current_status="idle",
+    )
+    assert deleted_result[0] == gr.skip()
+    assert deleted_result[3] == "error"
+    assert "deleted" in deleted_result[4].lower()
+    assert deleted_result[8]["value"] == prior_sid
+
+
+def test_gradio_delete_and_restore_conversation_controls(tmp_path, monkeypatch):
+    import gradio as gr
+    import pytest
+
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.app import _delete_chat, _restore_chat, demo
+
+    button_labels = {
+        comp.get("props", {}).get("value")
+        for comp in demo.config["components"]
+        if comp["type"] == "button"
+    }
+    dropdown_labels = {
+        comp.get("props", {}).get("label")
+        for comp in demo.config["components"]
+        if comp["type"] == "dropdown"
+    }
+    assert "Delete conversation" in button_labels
+    assert "Restore conversation" in button_labels
+    assert "Deleted conversations" in dropdown_labels
+
+    state = {
+        "chat-1": {
+            "id": "chat-1",
+            "prompt": "Saved chat",
+            "timestamp": "2026-12-07T10:00:00Z",
+            "deleted": False,
+            "workspace_id": "general",
+        }
+    }
+
+    def fake_session_command(*args):
+        op = args[0]
+        if op == "list":
+            return list(state.values())
+        if op == "delete":
+            state[args[1]]["deleted"] = True
+            return {"id": args[1], "deleted": True}
+        if op == "restore":
+            state[args[1]]["deleted"] = False
+            return {"id": args[1], "deleted": False}
+        raise RuntimeError(f"unexpected {args}")
+
+    monkeypatch.setattr("app.app.session_command", fake_session_command)
+    monkeypatch.setattr(
+        "app.app.workspace_command",
+        lambda *args: {"general": {"name": "General", "sessions": []}},
+    )
+
+    with pytest.raises(gr.Error, match="still running"):
+        _delete_chat("chat-1", "general", current_status="running")
+
+    deleted = _delete_chat("chat-1", "general", current_status="idle")
+    assert deleted[1] is None
+    assert deleted[9]["choices"] == []
+    assert [choice[1] for choice in deleted[12]["choices"]] == ["chat-1"]
+
+    restored_hist, restored_deleted, status, detail = _restore_chat(
+        "chat-1", None, "general", current_status="idle"
+    )
+    assert [choice[1] for choice in restored_hist["choices"]] == ["chat-1"]
+    assert restored_deleted["choices"] == []
+    assert status == "done"
+    assert "restored" in detail.lower()
+
+
+def test_session_timestamp_parses_rfc3339_and_sorts_mixed_sessions(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.app import _format_session_timestamp, get_sessions
+
+    assert _format_session_timestamp("2026-12-06T15:30:00Z") == "06 Dec 2026, 15:30 UTC"
+
+    _write_session(tmp_path, "20261205T100000Z-older", "Older web chat")
+    monkeypatch.setattr(
+        "app.app.session_command",
+        lambda *args: [
+            {
+                "id": "tui-newer",
+                "prompt": "Newer TUI chat",
+                "timestamp": "2026-12-06T15:30:00Z",
+                "deleted": False,
+                "workspace_id": "general",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "app.app.workspace_command",
+        lambda *args: {"general": {"name": "General", "sessions": []}},
+    )
+
+    sessions = get_sessions("general")
+    assert [s["id"] for s in sessions] == ["tui-newer", "20261205T100000Z-older"]

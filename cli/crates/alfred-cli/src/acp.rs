@@ -397,9 +397,28 @@ async fn run_agent_loop(
             event = stream.next() => match event {
                 Some(cersei::AgentEvent::TextDelta(content)) => AcpServerEvent::Delta { content }.emit(),
                 Some(cersei::AgentEvent::ToolStart { name, input, .. }) => {
+                    let _ = crate::history::record_event_in(
+                        &sessions_dir,
+                        &session.session_id,
+                        serde_json::json!({
+                            "type": "tool_request",
+                            "name": name,
+                            "arguments": input,
+                        }),
+                    );
                     AcpServerEvent::ToolRequest { name, arguments: input }.emit();
                 }
                 Some(cersei::AgentEvent::ToolEnd { name, result, is_error, .. }) => {
+                    let _ = crate::history::record_event_in(
+                        &sessions_dir,
+                        &session.session_id,
+                        serde_json::json!({
+                            "type": "tool_result",
+                            "name": name,
+                            "output": result,
+                            "is_error": is_error,
+                        }),
+                    );
                     AcpServerEvent::ToolResult { name, output: result, is_error }.emit();
                 }
                 Some(cersei::AgentEvent::Error(message)) => {

@@ -79,12 +79,33 @@ def get_sessions_root() -> Path:
     return root
 
 
+def get_backend_sessions_root() -> Path:
+    if configured := os.getenv("ALFRED_SESSIONS_ROOT"):
+        return Path(configured)
+    return Path.home() / ".config" / "alfred" / "sessions"
+
+
+def _session_id_in_use(candidate: str) -> bool:
+    if (get_sessions_root() / candidate).exists():
+        return True
+    backend_root = get_backend_sessions_root()
+    return any(
+        (backend_root / f"{candidate}{suffix}").exists()
+        for suffix in (".jsonl", ".meta.json", ".events.ndjson")
+    )
+
+
 def timestamp() -> str:
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def ensure_session(session_id: str | None = None) -> tuple[str, Path]:
-    session_id = session_id or f"{timestamp()}-{uuid4().hex[:8]}"
+    if session_id is None:
+        while True:
+            candidate = f"{timestamp()}-{uuid4().hex[:8]}"
+            if not _session_id_in_use(candidate):
+                session_id = candidate
+                break
     if (
         not session_id
         or len(session_id) > 128

@@ -20,6 +20,13 @@ cannot be matched is listed explicitly instead of being silently ignored.
 
 ## Slash commands
 
+- `/chats [deleted|all]` lists saved conversations in the active workspace (or hidden/all conversations).
+- `/resume <id>` reopens a saved conversation with its model context and tool activity intact.
+- `/fork` forks the active conversation into a new identity with the same model context.
+- `/rename <title>` renames the active conversation.
+- `/delete [id]` hides the current or specified conversation (recoverable).
+- `/restore <id>` restores a deleted conversation.
+- `/trace [id]` inspects and exports full raw model/tool payloads.
 - `/model [id|alias|reset]` shows the active OpenRouter model and fallback chain, switches and saves the preferred model (`glm`, `luna`, `deepseek`, or any OpenRouter model ID), or resets to default.
 - `/skills` lists bundled, project, and user skills.
 - `/<skill> [args]` runs a skill directly. Tab completion fills the name.

@@ -14,6 +14,21 @@ pub fn sessions_dir() -> PathBuf {
         .join(".config/alfred/sessions")
 }
 
+pub fn new_session_id(root: &Path) -> String {
+    loop {
+        let candidate = uuid::Uuid::new_v4().to_string();
+        if !session_exists(root, &candidate) {
+            return candidate;
+        }
+    }
+}
+
+pub fn session_exists(root: &Path, id: &str) -> bool {
+    root.join(format!("{id}.jsonl")).exists()
+        || metadata_path(root, id).exists()
+        || root.join(format!("{id}.events.ndjson")).exists()
+}
+
 pub fn validate(id: &str) -> Result<()> {
     if !crate::memory::valid_id(id) {
         bail!("Invalid conversation identity");
@@ -62,38 +77,137 @@ fn save_metadata(root: &Path, id: &str, data: &Metadata) -> Result<()> {
     Ok(())
 }
 
+fn derive_title(messages: &[cersei::types::Message]) -> String {
+    let mut saw_user_image = false;
+    for message in messages {
+        if !matches!(message.role, cersei::types::Role::User) {
+            continue;
+        }
+        let mut text_parts = Vec::new();
+        for block in message.content_blocks() {
+            match block {
+                cersei::types::ContentBlock::Text { text } => {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        text_parts.push(trimmed.to_string());
+                    }
+                }
+                cersei::types::ContentBlock::Image { .. } => {
+                    saw_user_image = true;
+                }
+                _ => {}
+            }
+        }
+        let joined = text_parts.join(" ");
+        let collapsed: String = joined
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(80)
+            .collect();
+        if !collapsed.is_empty() {
+            return collapsed;
+        }
+    }
+    if saw_user_image {
+        "[Image attachment]".into()
+    } else {
+        "Empty conversation".into()
+    }
+}
+
+fn format_utc_rfc3339(time: std::time::SystemTime) -> Option<String> {
+    let secs = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3_600;
+    let minute = (sod % 3_600) / 60;
+    let second = sod % 60;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+    ))
+}
+
+fn session_timestamp(root: &Path, id: &str, fallback: &str) -> String {
+    let path = root.join(format!("{id}.jsonl"));
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok().or_else(|| meta.created().ok()))
+        .and_then(format_utc_rfc3339)
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 pub async fn command(root: &Path, args: &[String]) -> Result<Value> {
     std::fs::create_dir_all(root)?;
     let store = JsonlMemory::new(root.to_path_buf());
     let operation = args.first().map(String::as_str).unwrap_or("list");
     if operation == "list" {
+        let include_all = args.iter().any(|arg| arg == "--all");
+        let deleted_only = args.iter().any(|arg| arg == "--deleted");
+        let workspace_filter = if let Some(index) = args.iter().position(|arg| arg == "--workspace")
+        {
+            Some(
+                args.get(index + 1)
+                    .context("Workspace identity required")?
+                    .as_str(),
+            )
+        } else {
+            None
+        };
         let mut sessions = Vec::new();
         for session in store.sessions().await? {
             if !crate::memory::valid_id(&session.id) {
                 continue;
             }
-            let meta = metadata(root, &session.id)?;
-            if let Some(index) = args.iter().position(|arg| arg == "--workspace") {
-                let workspace = args.get(index + 1).context("Workspace identity required")?;
-                if &meta.workspace_id != workspace {
+            let Ok(meta) = metadata(root, &session.id) else {
+                continue;
+            };
+            if let Some(workspace) = workspace_filter {
+                if meta.workspace_id != workspace {
                     continue;
                 }
             }
-            if meta.deleted && !args.iter().any(|arg| arg == "--all") {
+            if deleted_only {
+                if !meta.deleted {
+                    continue;
+                }
+            } else if meta.deleted && !include_all {
                 continue;
             }
-            let messages = store.load(&session.id).await?;
-            let title = meta.title.unwrap_or_else(|| {
-                messages
-                    .iter()
-                    .find(|m| matches!(m.role, cersei::types::Role::User))
-                    .map(|m| m.get_all_text().chars().take(80).collect())
-                    .unwrap_or_else(|| "Empty conversation".into())
-            });
-            sessions.push(json!({"id": session.id, "prompt": title,
-                "timestamp": session.created_at.to_rfc3339(), "forked_from": meta.forked_from, "deleted": meta.deleted, "workspace_id": meta.workspace_id}));
+            let Ok(messages) = store.load(&session.id).await else {
+                continue;
+            };
+            let title = meta.title.unwrap_or_else(|| derive_title(&messages));
+            let timestamp = session_timestamp(root, &session.id, &session.created_at.to_rfc3339());
+            sessions.push(json!({
+                "id": session.id,
+                "prompt": title,
+                "timestamp": timestamp,
+                "forked_from": meta.forked_from,
+                "deleted": meta.deleted,
+                "workspace_id": meta.workspace_id,
+            }));
         }
-        sessions.sort_by(|a, b| b["timestamp"].as_str().cmp(&a["timestamp"].as_str()));
+        sessions.sort_by(|a, b| {
+            b["timestamp"]
+                .as_str()
+                .cmp(&a["timestamp"].as_str())
+                .then_with(|| b["id"].as_str().cmp(&a["id"].as_str()))
+        });
         return Ok(Value::Array(sessions));
     }
     let id = args.get(1).context("A conversation ID is required")?;
@@ -119,19 +233,25 @@ pub async fn command(root: &Path, args: &[String]) -> Result<Value> {
                 bail!("Conversation is deleted; restore it first");
             }
             let messages = store.load(id).await?;
+            let title = meta.title.unwrap_or_else(|| derive_title(&messages));
             let events_path = root.join(format!("{id}.events.ndjson"));
             let events: Vec<Value> = if events_path.exists() {
                 std::fs::read_to_string(events_path)?
                     .lines()
                     .filter(|line| !line.trim().is_empty())
-                    .map(serde_json::from_str)
-                    .collect::<std::result::Result<_, _>>()?
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .collect()
             } else {
                 Vec::new()
             };
-            Ok(
-                json!({"id": id, "messages": messages, "events": events, "forked_from": meta.forked_from, "workspace_id": meta.workspace_id}),
-            )
+            Ok(json!({
+                "id": id,
+                "title": title,
+                "messages": messages,
+                "events": events,
+                "forked_from": meta.forked_from,
+                "workspace_id": meta.workspace_id,
+            }))
         }
         "fork" => {
             if meta.deleted {
@@ -189,18 +309,21 @@ pub async fn command(root: &Path, args: &[String]) -> Result<Value> {
     }
 }
 
-#[cfg(not(test))]
-pub fn record_event(id: &str, event: Value) -> Result<()> {
+pub fn record_event_in(root: &Path, id: &str, event: Value) -> Result<()> {
     use std::io::Write;
     validate(id)?;
-    let root = sessions_dir();
-    std::fs::create_dir_all(&root)?;
+    std::fs::create_dir_all(root)?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(root.join(format!("{id}.events.ndjson")))?;
     writeln!(file, "{}", serde_json::to_string(&event)?)?;
     Ok(())
+}
+
+#[cfg(not(test))]
+pub fn record_event(id: &str, event: Value) -> Result<()> {
+    record_event_in(&sessions_dir(), id, event)
 }
 
 fn general() -> String {
@@ -383,10 +506,19 @@ pub async fn search(root: &Path, workspace: &str, query: &str, limit: usize) -> 
     let store = JsonlMemory::new(root.to_path_buf());
     let mut matches = Vec::new();
     for session in store.sessions().await? {
-        if workspace_for(root, &session.id)? != workspace || metadata(root, &session.id)?.deleted {
+        if !crate::memory::valid_id(&session.id) {
             continue;
         }
-        for message in store.load(&session.id).await? {
+        let Ok(meta) = metadata(root, &session.id) else {
+            continue;
+        };
+        if meta.workspace_id != workspace || meta.deleted {
+            continue;
+        }
+        let Ok(messages) = store.load(&session.id).await else {
+            continue;
+        };
+        for message in messages {
             let text = message.get_all_text();
             if text.to_lowercase().contains(&query) {
                 matches.push(json!({"session_id":session.id, "text":text.chars().take(2000).collect::<String>()}));
@@ -570,6 +702,78 @@ mod tests {
         drop(first);
         assert!(lock(&root, "same-chat").is_ok());
         assert!(lock(&root, "../outside").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_supports_deleted_filter_survives_corrupt_session_and_derives_title() {
+        let root = std::env::temp_dir().join(format!("alfred-list-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = JsonlMemory::new(root.clone());
+
+        let with_tools = vec![
+            cersei::types::Message::user_blocks(vec![cersei::types::ContentBlock::ToolResult {
+                tool_use_id: "orphan".into(),
+                content: cersei::types::ToolResultContent::Text("ignored".into()),
+                is_error: Some(false),
+            }]),
+            cersei::types::Message::user("Real first prompt\nsecond line"),
+            cersei::types::Message::assistant("Answer"),
+        ];
+        store.store("active-chat", &with_tools).await.unwrap();
+        store
+            .store("hidden-chat", &[cersei::types::Message::user("Hide me")])
+            .await
+            .unwrap();
+        command(&root, &["delete".into(), "hidden-chat".into()])
+            .await
+            .unwrap();
+        std::fs::write(root.join("corrupt-chat.jsonl"), "{not-json\n").unwrap();
+
+        let active = command(&root, &["list".into()]).await.unwrap();
+        let active_items = active.as_array().unwrap();
+        assert_eq!(active_items.len(), 1);
+        assert_eq!(active_items[0]["id"], "active-chat");
+        assert_eq!(active_items[0]["prompt"], "Real first prompt second line");
+
+        let deleted = command(&root, &["list".into(), "--deleted".into()])
+            .await
+            .unwrap();
+        let deleted_items = deleted.as_array().unwrap();
+        assert_eq!(deleted_items.len(), 1);
+        assert_eq!(deleted_items[0]["id"], "hidden-chat");
+        assert_eq!(deleted_items[0]["deleted"], true);
+
+        let all = command(&root, &["list".into(), "--all".into()])
+            .await
+            .unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+
+        // Corrupt event lines must not block showing the authoritative transcript.
+        std::fs::write(
+            root.join("active-chat.events.ndjson"),
+            "not-valid-json\n{\"type\":\"tool_result\",\"name\":\"Read\",\"output\":\"ok\"}\n",
+        )
+        .unwrap();
+        let shown = command(&root, &["show".into(), "active-chat".into()])
+            .await
+            .unwrap();
+        assert_eq!(shown["title"], "Real first prompt second line");
+        assert_eq!(shown["events"].as_array().unwrap().len(), 1);
+        assert_eq!(shown["events"][0]["name"], "Read");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn new_session_id_is_valid_and_distinct() {
+        let root = std::env::temp_dir().join(format!("alfred-newid-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let first = new_session_id(&root);
+        let second = new_session_id(&root);
+        assert!(validate(&first).is_ok());
+        assert!(validate(&second).is_ok());
+        assert_ne!(first, second);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

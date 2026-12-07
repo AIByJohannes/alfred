@@ -136,3 +136,140 @@ def test_native_backend_fork_reopens_in_gradio_without_a_model_request(tmp_path,
         ("user", "Name the color"),
         ("assistant", "Violet"),
     ]
+
+
+@pytest.mark.skipif(
+    not NATIVE_BINARY.exists(),
+    reason="Build the Rust CLI for the native cross-interface contract scenario",
+)
+def test_native_cross_interface_resume_tool_metadata_rename_and_recoverable_delete(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    import gradio as gr
+
+    from app.app import (
+        _delete_chat,
+        _load_session_into_state,
+        _rename_chat,
+        _restore_chat,
+        get_sessions,
+    )
+
+    model_root = tmp_path / "model-sessions"
+    model_root.mkdir(exist_ok=True)
+    monkeypatch.setenv("ALFRED_SESSIONS_ROOT", str(model_root))
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path / "runtime"))
+
+    # Simulate a two-turn TUI chat with tool call + tool result in Cersei JSONL format.
+    chat_id = "tui-shared-01"
+    transcript = [
+        {"role": "system", "content": "You are Alfred."},
+        {"role": "user", "content": "Remember cobalt"},
+        {"role": "assistant", "content": "Cobalt remembered."},
+        {"role": "user", "content": "Check notes.txt"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Checking file."},
+                {
+                    "type": "tool_use",
+                    "id": "tool_1",
+                    "name": "Read",
+                    "input": {"path": "notes.txt"},
+                },
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "tool_1",
+                    "content": "cobalt note body",
+                    "is_error": False,
+                }
+            ],
+        },
+        {"role": "assistant", "content": "Done reading notes.txt."},
+    ]
+    (model_root / f"{chat_id}.jsonl").write_text(
+        "".join(json.dumps(item) + "\n" for item in transcript), encoding="utf-8"
+    )
+    (model_root / f"{chat_id}.events.ndjson").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {"type": "tool_request", "name": "Read", "arguments": {"path": "notes.txt"}}
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_result",
+                        "name": "Read",
+                        "output": "cobalt note body",
+                        "is_error": False,
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def command(group, *args):
+        result = subprocess.run([str(NATIVE_BINARY), group, *args], capture_output=True, text=True)
+        payload = json.loads(result.stdout)
+        if result.returncode:
+            raise RuntimeError(payload["error"])
+        return payload
+
+    monkeypatch.setattr("app.app.session_command", lambda *args: command("session", *args))
+    monkeypatch.setattr("app.app.workspace_command", lambda *args: command("workspace", *args))
+
+    # 1. Gradio lists and reopens the TUI chat with ordered turns & tool metadata.
+    assert [s["id"] for s in get_sessions("general")] == [chat_id]
+    loaded = _load_session_into_state(chat_id, "general")
+    msgs = loaded[0]
+    assert [(m["role"], m.get("kind")) for m in msgs] == [
+        ("user", None),
+        ("assistant", None),
+        ("user", None),
+        ("assistant", None),
+        ("assistant", "tool"),
+        ("assistant", "tool"),
+        ("assistant", None),
+    ]
+    assert "🔧 **Read**" in msgs[4]["content"]
+    assert "✅ **Read**" in msgs[5]["content"]
+    assert "cobalt note body" in msgs[5]["content"]
+
+    # 2. Rename in Gradio persists to the authoritative backend store.
+    _rename_chat(chat_id, "Cobalt Notes", "general")
+    listed = command("session", "list", "--workspace", "general")
+    assert listed[0]["prompt"] == "Cobalt Notes"
+
+    # 3. Recoverable delete hides the chat from both interfaces and preserves prior selection.
+    (model_root / "other-chat.jsonl").write_text(
+        json.dumps({"role": "user", "content": "Other"}) + "\n", encoding="utf-8"
+    )
+    deleted_out = _delete_chat(chat_id, "general", current_status="idle")
+    assert [c[1] for c in deleted_out[12]["choices"]] == [chat_id]
+    assert [s["id"] for s in get_sessions("general")] == ["other-chat"]
+    assert [s["id"] for s in command("session", "list", "--workspace", "general")] == ["other-chat"]
+    assert [s["id"] for s in command("session", "list", "--deleted", "--workspace", "general")] == [
+        chat_id
+    ]
+
+    failed_nav = _load_session_into_state(chat_id, "general", current_sid="other-chat")
+    assert failed_nav[0] == gr.skip()
+    assert failed_nav[3] == "error"
+    assert failed_nav[8]["value"] == "other-chat"
+
+    # 4. Restore brings the chat back to both interfaces with full transcript & tool metadata.
+    _restore_chat(chat_id, "other-chat", "general", current_status="idle")
+    assert chat_id in [s["id"] for s in get_sessions("general")]
+    restored_show = command("session", "show", chat_id, "--workspace", "general")
+    assert restored_show["title"] == "Cobalt Notes"
+    assert len(restored_show["messages"]) == len(transcript)
+    assert len(restored_show["events"]) == 2

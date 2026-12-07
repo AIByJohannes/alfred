@@ -1,8 +1,9 @@
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::env;
 use std::io::{self, Stdout};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use alfred_core::{Message, Role};
 use alfred_tools::config::Config;
@@ -295,13 +296,20 @@ impl App {
     }
 
     fn clear_conversation(&mut self) {
+        self.clear_conversation_in(&history::sessions_dir());
+    }
+
+    fn clear_conversation_in(&mut self, root: &Path) {
         self.images.clear();
         self.messages
             .retain(|message| matches!(message.role, Role::System));
         self.streaming_idx = None;
         self.scroll = 0;
         self.follow = true;
-        self.session_id = new_session_id();
+        self.history.clear();
+        self.history_pos = None;
+        self.draft.clear();
+        self.session_id = history::new_session_id(root);
     }
 
     fn recall_previous(&mut self) {
@@ -346,11 +354,170 @@ impl App {
 }
 
 fn new_session_id() -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    format!("tui-{}-{millis}", std::process::id())
+    history::new_session_id(&history::sessions_dir())
+}
+
+fn tool_result_text(content: &cersei::types::ToolResultContent) -> String {
+    match content {
+        cersei::types::ToolResultContent::Text(text) => text.clone(),
+        cersei::types::ToolResultContent::Blocks(blocks) => {
+            let mut parts = Vec::new();
+            for block in blocks {
+                match block {
+                    cersei::types::ContentBlock::Text { text } => parts.push(text.clone()),
+                    cersei::types::ContentBlock::Image { .. } => {
+                        parts.push("[image attachment]".to_string());
+                    }
+                    other => {
+                        if let Ok(serialized) = serde_json::to_string(other) {
+                            parts.push(serialized);
+                        }
+                    }
+                }
+            }
+            parts.join("\n")
+        }
+    }
+}
+
+fn display_messages_from_backend(
+    messages: &[cersei::types::Message],
+) -> (Vec<Message>, Vec<String>) {
+    let mut display: Vec<Message> = Vec::new();
+    let mut user_history: Vec<String> = Vec::new();
+    let mut tool_names: HashMap<String, String> = HashMap::new();
+    let mut pending_image_only_user = false;
+
+    for message in messages {
+        match message.role {
+            cersei::types::Role::System => continue,
+            cersei::types::Role::User => {
+                let mut text_parts: Vec<String> = Vec::new();
+                let mut image_count: usize = 0;
+
+                let flush_user = |text_parts: &mut Vec<String>,
+                                  image_count: &mut usize,
+                                  display: &mut Vec<Message>,
+                                  user_history: &mut Vec<String>,
+                                  pending_image_only_user: &mut bool| {
+                    let text = text_parts.join("\n");
+                    text_parts.clear();
+                    let count = *image_count;
+                    *image_count = 0;
+                    if text.is_empty() && count == 0 {
+                        return;
+                    }
+                    if *pending_image_only_user && !text.is_empty() && count == 0 {
+                        if let Some(prev) = display.last_mut() {
+                            if matches!(prev.role, Role::User) {
+                                prev.content = format!("{text}\n{}", prev.content);
+                                user_history.push(text);
+                                *pending_image_only_user = false;
+                                return;
+                            }
+                        }
+                    }
+                    let rendered = match (text.is_empty(), count) {
+                        (false, 0) => text.clone(),
+                        (false, n) => format!("{text}\n[{n} image attachment(s)]"),
+                        (true, n) => format!("[{n} image attachment(s)]"),
+                    };
+                    if !text.is_empty() {
+                        user_history.push(text);
+                    }
+                    *pending_image_only_user = text_parts.is_empty() && count > 0 && rendered.starts_with('[');
+                    display.push(Message::new(Role::User, rendered));
+                };
+
+                for block in message.content_blocks() {
+                    match block {
+                        cersei::types::ContentBlock::Text { text } => {
+                            if !text.is_empty() {
+                                text_parts.push(text);
+                            }
+                        }
+                        cersei::types::ContentBlock::Image { .. } => {
+                            image_count += 1;
+                        }
+                        cersei::types::ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                        } => {
+                            flush_user(
+                                &mut text_parts,
+                                &mut image_count,
+                                &mut display,
+                                &mut user_history,
+                                &mut pending_image_only_user,
+                            );
+                            pending_image_only_user = false;
+                            let name = tool_names
+                                .get(&tool_use_id)
+                                .map(String::as_str)
+                                .unwrap_or("tool");
+                            let marker = if is_error.unwrap_or(false) {
+                                "❌"
+                            } else {
+                                "✅"
+                            };
+                            let result_text = tool_result_text(&content);
+                            display.push(Message::new(
+                                Role::Tool,
+                                format!(
+                                    "{marker} {name}\n{}",
+                                    truncate_chars(&result_text, MAX_TOOL_DISPLAY_CHARS)
+                                ),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                flush_user(
+                    &mut text_parts,
+                    &mut image_count,
+                    &mut display,
+                    &mut user_history,
+                    &mut pending_image_only_user,
+                );
+            }
+            cersei::types::Role::Assistant => {
+                pending_image_only_user = false;
+                let mut text_parts: Vec<String> = Vec::new();
+                for block in message.content_blocks() {
+                    match block {
+                        cersei::types::ContentBlock::Text { text } => {
+                            if !text.is_empty() {
+                                text_parts.push(text);
+                            }
+                        }
+                        cersei::types::ContentBlock::ToolUse { id, name, input } => {
+                            if !text_parts.is_empty() {
+                                display.push(Message::new(Role::Assistant, text_parts.join("")));
+                                text_parts.clear();
+                            }
+                            tool_names.insert(id, name.clone());
+                            let args = serde_json::to_string_pretty(&input)
+                                .unwrap_or_else(|_| input.to_string());
+                            display.push(Message::new(
+                                Role::Tool,
+                                format!(
+                                    "🔧 {name}\n{}",
+                                    truncate_chars(&args, MAX_TOOL_DISPLAY_CHARS)
+                                ),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                if !text_parts.is_empty() {
+                    display.push(Message::new(Role::Assistant, text_parts.join("")));
+                }
+            }
+        }
+    }
+
+    (display, user_history)
 }
 
 fn truncate_chars(value: &str, limit: usize) -> String {
@@ -380,11 +547,11 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     ("workspace-new", "Create: /workspace-new <name>"),
     ("workspace-rename", "Rename the selected workspace"),
     ("workspace-delete", "Delete an empty workspace"),
-    ("chats", "Browse saved conversations"),
+    ("chats", "Browse saved chats: /chats [deleted|all]"),
     ("resume", "Resume a saved conversation by ID"),
     ("fork", "Fork the current model context"),
     ("rename", "Rename this conversation"),
-    ("delete", "Hide this conversation (recoverable)"),
+    ("delete", "Hide a conversation (recoverable): /delete [id]"),
     ("restore", "Restore a deleted conversation by ID"),
     ("trace", "Inspect exact model/tool payloads"),
     ("model", "Show or switch the active OpenRouter model"),
@@ -501,11 +668,13 @@ fn help_text() -> String {
         "Commands".to_string(),
         "  /skills              list available skills".to_string(),
         "  /<skill> [args]      run a skill by name (Tab completes)".to_string(),
-        "  /chats               browse saved conversations".to_string(),
+        "  /chats [deleted|all] browse saved conversations (or hidden ones)".to_string(),
         "  /resume <id>         reopen a saved conversation".to_string(),
         "  /fork                inherit exact model context in a new chat".to_string(),
         "  /rename <title>      rename the current conversation".to_string(),
-        "  /delete              hide the current chat; /restore <id> recovers it".to_string(),
+        "  /delete [id]         hide current or specified chat; /restore <id> recovers it"
+            .to_string(),
+        "  /restore <id>        restore a deleted conversation".to_string(),
         "  /trace [id]          inspect full model/tool payloads".to_string(),
         "  /model [id|alias]    show or switch the active OpenRouter model".to_string(),
         "  /new                 start a fresh conversation".to_string(),
@@ -763,6 +932,10 @@ async fn handle_model_submit(app: &mut App, content: &str) -> bool {
 }
 
 async fn handle_history_submit(app: &mut App, content: &str) -> bool {
+    handle_history_submit_in(app, content, &history::sessions_dir()).await
+}
+
+async fn handle_history_submit_in(app: &mut App, content: &str, root: &Path) -> bool {
     let (name, args) = content
         .split_once(char::is_whitespace)
         .unwrap_or((content, ""));
@@ -773,10 +946,9 @@ async fn handle_history_submit(app: &mut App, content: &str) -> bool {
             "workspaces" | "workspace" | "workspace-new" | "workspace-rename" | "workspace-delete"
         )
     {
-        let root = history::sessions_dir();
         let result = match name {
             "workspace-new" => history::workspace_command(
-                &root,
+                root,
                 &[
                     "create".into(),
                     uuid::Uuid::new_v4().to_string(),
@@ -784,7 +956,7 @@ async fn handle_history_submit(app: &mut App, content: &str) -> bool {
                 ],
             ),
             "workspace-rename" => history::workspace_command(
-                &root,
+                root,
                 &[
                     "rename".into(),
                     app.workspace_id.clone(),
@@ -792,9 +964,9 @@ async fn handle_history_submit(app: &mut App, content: &str) -> bool {
                 ],
             ),
             "workspace-delete" => {
-                history::workspace_command(&root, &["delete".into(), app.workspace_id.clone()])
+                history::workspace_command(root, &["delete".into(), app.workspace_id.clone()])
             }
-            _ => history::workspace_command(&root, &["list".into()]),
+            _ => history::workspace_command(root, &["list".into()]),
         };
         match result {
             Ok(catalog) => {
@@ -802,13 +974,13 @@ async fn handle_history_submit(app: &mut App, content: &str) -> bool {
                     if catalog.get(args.trim()).is_none() {
                         app.push_notice("Workspace not found; selection preserved.");
                     } else {
-                        app.clear_conversation();
+                        app.clear_conversation_in(root);
                         app.workspace_id = args.trim().into();
                         app.push_notice(format!("Workspace: {}", catalog[args.trim()]["name"]));
                     }
                 } else {
                     if name == "workspace-delete" {
-                        app.clear_conversation();
+                        app.clear_conversation_in(root);
                         app.workspace_id = "general".into();
                     }
                     app.push_notice(format!(
@@ -830,81 +1002,143 @@ async fn handle_history_submit(app: &mut App, content: &str) -> bool {
     {
         return false;
     }
-    let arguments = match name {
-        "chats" => vec!["list".into()],
-        "resume" | "trace" => vec!["show".into(), args.trim().to_string()],
-        "restore" => vec!["restore".into(), args.trim().to_string()],
+    let trimmed_args = args.trim();
+    let delete_target = if name == "delete" && !trimmed_args.is_empty() {
+        trimmed_args.to_string()
+    } else {
+        app.session_id.clone()
+    };
+    let mut arguments = match name {
+        "chats" => {
+            let mut list_args = vec!["list".into()];
+            if matches!(trimmed_args, "deleted" | "--deleted") {
+                list_args.push("--deleted".into());
+            } else if matches!(trimmed_args, "all" | "--all") {
+                list_args.push("--all".into());
+            } else if !trimmed_args.is_empty() {
+                app.push_notice("Usage: /chats [deleted|all]");
+                app.input.clear();
+                return true;
+            }
+            list_args
+        }
+        "resume" => {
+            if trimmed_args.is_empty() {
+                app.push_notice("Usage: /resume <id>");
+                app.input.clear();
+                return true;
+            }
+            vec!["show".into(), trimmed_args.to_string()]
+        }
+        "trace" => vec![
+            "show".into(),
+            if trimmed_args.is_empty() {
+                app.session_id.clone()
+            } else {
+                trimmed_args.to_string()
+            },
+        ],
+        "restore" => {
+            if trimmed_args.is_empty() {
+                app.push_notice("Usage: /restore <id>");
+                app.input.clear();
+                return true;
+            }
+            vec!["restore".into(), trimmed_args.to_string()]
+        }
         "rename" => vec![
             "rename".into(),
             app.session_id.clone(),
-            args.trim().to_string(),
+            trimmed_args.to_string(),
         ],
+        "delete" => vec!["delete".into(), delete_target.clone()],
         _ => vec![name.into(), app.session_id.clone()],
     };
-    let mut arguments = arguments;
-    if name == "trace" && args.trim().is_empty() {
-        arguments[1] = app.session_id.clone();
-    }
     arguments.extend(["--workspace".into(), app.workspace_id.clone()]);
-    let result = history::command(&history::sessions_dir(), &arguments).await;
+    let result = history::command(root, &arguments).await;
     match result {
         Ok(value) => {
             if name == "resume" || name == "fork" {
                 let id = value["id"].as_str().unwrap_or("").to_string();
-                let loaded =
-                    history::command(&history::sessions_dir(), &["show".into(), id.clone()]).await;
-                match loaded.and_then(|data| {
+                let show_value = if name == "resume" {
+                    Ok(value)
+                } else {
+                    history::command(
+                        root,
+                        &[
+                            "show".into(),
+                            id.clone(),
+                            "--workspace".into(),
+                            app.workspace_id.clone(),
+                        ],
+                    )
+                    .await
+                };
+                match show_value.and_then(|data| {
                     Ok(serde_json::from_value::<Vec<cersei::types::Message>>(
                         data["messages"].clone(),
                     )?)
                 }) {
                     Ok(messages) => {
-                        let display: Vec<Message> = messages
-                            .iter()
-                            .map(|message| {
-                                let role = match message.role {
-                                    cersei::types::Role::User => Role::User,
-                                    cersei::types::Role::System => Role::System,
-                                    _ => Role::Assistant,
-                                };
-                                Message::new(role, message.get_all_text())
-                            })
-                            .collect();
-                        app.clear_conversation();
-                        app.messages.extend(
-                            display
-                                .into_iter()
-                                .filter(|m| !matches!(m.role, Role::System)),
-                        );
+                        let (display, user_history) = display_messages_from_backend(&messages);
+                        app.clear_conversation_in(root);
+                        app.messages.extend(display);
                         app.session_id = id;
-                        app.history = app
-                            .messages
-                            .iter()
-                            .filter(|m| matches!(m.role, Role::User))
-                            .map(|m| m.content.clone())
-                            .collect();
+                        app.history = user_history;
                     }
-                    Err(error) => app.push_notice(format!("Could not load chat: {error}")),
+                    Err(error) => app.push_notice(format!(
+                        "Could not load chat; previous selection preserved: {error}"
+                    )),
                 }
             } else if name == "chats" {
-                let lines: Vec<String> = value
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|item| {
-                        format!(
-                            "{}  {}",
-                            item["id"].as_str().unwrap_or(""),
-                            item["prompt"].as_str().unwrap_or("")
-                        )
-                    })
-                    .collect();
-                app.push_notice(format!(
-                    "Saved conversations\n{}\nUse /resume <id>.",
-                    lines.join("\n")
-                ));
+                let items = value.as_array().map(Vec::as_slice).unwrap_or(&[]);
+                let showing_deleted = matches!(trimmed_args, "deleted" | "--deleted");
+                let heading = if showing_deleted {
+                    "Deleted conversations"
+                } else if matches!(trimmed_args, "all" | "--all") {
+                    "All conversations"
+                } else {
+                    "Saved conversations"
+                };
+                if items.is_empty() {
+                    let empty = if showing_deleted {
+                        "No deleted conversations in this workspace."
+                    } else {
+                        "No saved conversations in this workspace yet."
+                    };
+                    app.push_notice(format!("{heading}\n{empty}"));
+                } else {
+                    let lines: Vec<String> = items
+                        .iter()
+                        .map(|item| {
+                            let id = item["id"].as_str().unwrap_or("");
+                            let prompt = item["prompt"].as_str().unwrap_or("");
+                            let ts = item["timestamp"]
+                                .as_str()
+                                .map(|s| s.chars().take(19).collect::<String>())
+                                .unwrap_or_default();
+                            let active = if id == app.session_id { "* " } else { "  " };
+                            let deleted = if item["deleted"].as_bool().unwrap_or(false) {
+                                " [deleted]"
+                            } else {
+                                ""
+                            };
+                            if ts.is_empty() {
+                                format!("{active}{id}  {prompt}{deleted}")
+                            } else {
+                                format!("{active}{id}  [{ts}]  {prompt}{deleted}")
+                            }
+                        })
+                        .collect();
+                    let hint = if showing_deleted {
+                        "Use /restore <id> to recover a conversation."
+                    } else {
+                        "Use /resume <id>, /chats deleted, or /restore <id>."
+                    };
+                    app.push_notice(format!("{heading}\n{}\n{hint}", lines.join("\n")));
+                }
             } else if name == "trace" {
-                let path = history::sessions_dir().join(format!("{}.trace.json", arguments[1]));
+                let path = root.join(format!("{}.trace.json", arguments[1]));
                 let payload = serde_json::to_string_pretty(&value).unwrap();
                 match std::fs::write(&path, &payload) {
                     Ok(()) => app.push_notice(format!(
@@ -914,11 +1148,21 @@ async fn handle_history_submit(app: &mut App, content: &str) -> bool {
                     Err(error) => app.push_notice(format!("Could not export trace: {error}")),
                 }
             } else if name == "delete" {
-                app.clear_conversation();
+                let deleted_id = value["id"].as_str().unwrap_or(&delete_target).to_string();
+                if deleted_id == app.session_id {
+                    app.clear_conversation_in(root);
+                }
                 app.push_notice(format!(
-                    "Conversation hidden. Restore with /restore {}",
-                    value["id"]
+                    "Conversation {deleted_id} hidden. Restore with /restore {deleted_id}"
                 ));
+            } else if name == "restore" {
+                let restored_id = value["id"].as_str().unwrap_or(trimmed_args);
+                app.push_notice(format!(
+                    "Conversation {restored_id} restored. Reopen with /resume {restored_id}"
+                ));
+            } else if name == "rename" {
+                let title = value["title"].as_str().unwrap_or(trimmed_args);
+                app.push_notice(format!("Renamed conversation to: {title}"));
             } else {
                 app.push_notice(format!("{name}: {value}"));
             }
@@ -1954,5 +2198,164 @@ mod tests {
         assert!(notice.contains("z-ai/glm-5.3-flash"));
         assert!(notice.contains("openai/gpt-6-luna"));
         assert!(notice.contains("deepseek/deepseek-v4.1-flash"));
+    }
+
+    #[tokio::test]
+    async fn tui_resume_preserves_tool_metadata_images_and_turn_order() {
+        use cersei::memory::Memory as _;
+        use cersei::types::{ContentBlock, Message as CerseiMessage, ToolResultContent};
+
+        let root = std::env::temp_dir().join(format!("alfred-tui-resume-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = cersei_memory::JsonlMemory::new(root.clone());
+        let transcript = vec![
+            CerseiMessage::system("You are Alfred."),
+            CerseiMessage::user_blocks(vec![ContentBlock::image_base64(
+                "image/png",
+                "YWJj",
+            )]),
+            CerseiMessage::user("Remember violet"),
+            CerseiMessage::assistant("Violet remembered"),
+            CerseiMessage::user("Check README"),
+            CerseiMessage::assistant_blocks(vec![
+                ContentBlock::Text {
+                    text: "Checking file.".into(),
+                },
+                ContentBlock::ToolUse {
+                    id: "call_1".into(),
+                    name: "Read".into(),
+                    input: serde_json::json!({"path": "README.md"}),
+                },
+            ]),
+            CerseiMessage::user_blocks(vec![ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: ToolResultContent::Text("README contents".into()),
+                is_error: Some(false),
+            }]),
+            CerseiMessage::assistant("Read complete."),
+        ];
+        store.store("shared-chat", &transcript).await.unwrap();
+
+        let mut app = test_app(Vec::new());
+        assert!(handle_history_submit_in(&mut app, "/resume shared-chat", &root).await);
+        assert_eq!(app.session_id, "shared-chat");
+        assert_eq!(app.history, vec!["Remember violet", "Check README"]);
+
+        let visible: Vec<(Role, String)> = app
+            .messages
+            .iter()
+            .filter(|m| !matches!(m.role, Role::System))
+            .map(|m| (m.role, m.content.clone()))
+            .collect();
+        assert_eq!(visible.len(), 7);
+        assert!(matches!(visible[0].0, Role::User));
+        assert!(visible[0].1.contains("Remember violet"));
+        assert!(visible[0].1.contains("[1 image attachment(s)]"));
+        assert!(matches!(visible[1].0, Role::Assistant));
+        assert_eq!(visible[1].1, "Violet remembered");
+        assert!(matches!(visible[2].0, Role::User));
+        assert_eq!(visible[2].1, "Check README");
+        assert!(matches!(visible[3].0, Role::Assistant));
+        assert_eq!(visible[3].1, "Checking file.");
+        assert!(matches!(visible[4].0, Role::Tool));
+        assert!(visible[4].1.contains("🔧 Read"));
+        assert!(matches!(visible[5].0, Role::Tool));
+        assert!(visible[5].1.contains("✅ Read"));
+        assert!(visible[5].1.contains("README contents"));
+        assert!(matches!(visible[6].0, Role::Assistant));
+        assert_eq!(visible[6].1, "Read complete.");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tui_failed_resume_preserves_prior_selection_and_transcript() {
+        let root = std::env::temp_dir().join(format!("alfred-tui-fail-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut app = test_app(Vec::new());
+        app.session_id = "keep-me".into();
+        app.push_user("Keep this prompt".into());
+        app.push_notice("Keep this reply");
+
+        assert!(handle_history_submit_in(&mut app, "/resume nonexistent-chat", &root).await);
+        assert_eq!(app.session_id, "keep-me");
+        assert_eq!(app.history, vec!["Keep this prompt"]);
+        assert!(app.messages.iter().any(|m| m.content == "Keep this prompt"));
+        assert!(app
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .contains("resume failed"));
+
+        assert!(handle_history_submit_in(&mut app, "/resume ../escape", &root).await);
+        assert_eq!(app.session_id, "keep-me");
+        assert_eq!(app.history, vec!["Keep this prompt"]);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tui_chats_rename_delete_restore_and_new_never_overwrite() {
+        use cersei::memory::Memory as _;
+        use cersei::types::Message as CerseiMessage;
+
+        let root = std::env::temp_dir().join(format!("alfred-tui-life-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = cersei_memory::JsonlMemory::new(root.clone());
+        store
+            .store("chat-a", &[CerseiMessage::user("First chat")])
+            .await
+            .unwrap();
+        store
+            .store("chat-b", &[CerseiMessage::user("Second chat")])
+            .await
+            .unwrap();
+
+        let mut app = test_app(Vec::new());
+        assert!(handle_history_submit_in(&mut app, "/chats", &root).await);
+        let listing = app.messages.last().unwrap().content.clone();
+        assert!(listing.contains("chat-a"));
+        assert!(listing.contains("chat-b"));
+
+        assert!(handle_history_submit_in(&mut app, "/resume chat-a", &root).await);
+        assert_eq!(app.session_id, "chat-a");
+
+        assert!(handle_history_submit_in(&mut app, "/rename Renamed Alpha", &root).await);
+        assert!(app
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .contains("Renamed conversation to: Renamed Alpha"));
+
+        // Deleting another chat by ID must keep the active conversation open.
+        assert!(handle_history_submit_in(&mut app, "/delete chat-b", &root).await);
+        assert_eq!(app.session_id, "chat-a");
+
+        // Deleting the active chat hides it and generates a fresh non-colliding ID.
+        assert!(handle_history_submit_in(&mut app, "/delete", &root).await);
+        assert_ne!(app.session_id, "chat-a");
+        assert_ne!(app.session_id, "chat-b");
+        assert!(root.join("chat-a.jsonl").exists());
+
+        assert!(handle_history_submit_in(&mut app, "/chats deleted", &root).await);
+        let deleted_list = app.messages.last().unwrap().content.clone();
+        assert!(deleted_list.contains("chat-a"));
+        assert!(deleted_list.contains("Renamed Alpha"));
+        assert!(deleted_list.contains("[deleted]"));
+
+        assert!(handle_history_submit_in(&mut app, "/restore chat-a", &root).await);
+        assert!(handle_history_submit_in(&mut app, "/resume chat-a", &root).await);
+        assert_eq!(app.session_id, "chat-a");
+        assert!(app.messages.iter().any(|m| m.content == "First chat"));
+
+        let prior_id = app.session_id.clone();
+        app.clear_conversation_in(&root);
+        assert_ne!(app.session_id, prior_id);
+        assert!(!history::session_exists(&root, &app.session_id));
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

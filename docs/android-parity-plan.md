@@ -34,7 +34,7 @@ The previous ticket breakdown already existed; no duplicate tickets were created
 
 | Capability | Gradio | TUI | Existing TickTick ticket | Remaining acceptance work |
 |---|---|---|---|---|
-| Shared history and resume | Backend chats visible/reopenable; rename | `/chats`, `/resume`, `/rename`, recoverable `/delete` and `/restore` | `6adb55598f08dc4113db2196` | Live cross-interface model evaluation; Gradio delete/restore controls |
+| Shared history and resume | Backend chats visible/reopenable; rename; recoverable delete/restore | `/chats [deleted\|all]`, `/resume`, `/rename`, recoverable `/delete [id]` and `/restore` | `6adb55598f08dc4113db2196` | Live cross-interface model evaluation |
 | Cancellation and failures | Stop sends live ACP cancel; interrupted streams fail | Holds cancelling state; premature EOF is failure | `6adb55598f08640fc3462d03` | Provider/tool cancellation evaluation and terminal UI exercise |
 | Structured clarification | Inline choices/custom text/cancel-question | Choice number/custom text, `/cancel-question`; Ctrl+C stops | `6adb55598f08f39504e61aec` | Provider-driven end-to-end evaluation |
 | Multiline and images | Existing multimodal input | Bracketed paste, Alt+Enter, `/attach`, `/detach`; same image blocks | `6adb55598f08f39504e61aed` | Terminal compatibility and vision-model evaluation |

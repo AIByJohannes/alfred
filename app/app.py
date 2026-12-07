@@ -30,12 +30,27 @@ def _short(s: str, n: int = 40) -> str:
     return (s[:n] + "...") if len(s) > n else s
 
 
-def _format_session_timestamp(value: str) -> str:
+def _parse_session_timestamp(value: str) -> datetime | None:
+    if not value:
+        return None
     try:
-        timestamp = datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
     except ValueError:
+        pass
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except ValueError:
+        return None
+
+
+def _format_session_timestamp(value: str) -> str:
+    parsed = _parse_session_timestamp(value)
+    if parsed is None:
         return value
-    return timestamp.strftime("%d %b %Y, %H:%M UTC")
+    return parsed.strftime("%d %b %Y, %H:%M UTC")
 
 
 def read_text(data: Any) -> str:
@@ -136,40 +151,66 @@ def _add_session_to_workspace(workspace_id: str, session_id: str) -> None:
     _write_workspaces(workspaces)
 
 
-def get_sessions(workspace_id: str | None = None) -> list[dict]:
+def get_sessions(
+    workspace_id: str | None = None,
+    *,
+    include_deleted: bool = False,
+    deleted_only: bool = False,
+) -> list[dict]:
     root = get_sessions_root()
-    if not root.exists():
-        return []
-    sessions = []
-    for d in sorted(root.iterdir(), key=lambda d: d.name, reverse=True):
-        if not d.is_dir():
-            continue
-        req = d / "request.json"
-        if not req.exists():
-            continue
-        try:
-            data = json.loads(req.read_text())
-            sessions.append(
-                {
-                    "id": d.name,
-                    "prompt": data.get("prompt", ""),
-                    "timestamp": d.name.split("-")[0],
-                }
-            )
-        except Exception:
-            pass
+    sessions: list[dict] = []
+    if not deleted_only and root.exists():
+        for d in sorted(root.iterdir(), key=lambda d: d.name, reverse=True):
+            if not d.is_dir():
+                continue
+            req = d / "request.json"
+            if not req.exists():
+                continue
+            try:
+                data = json.loads(req.read_text())
+                sessions.append(
+                    {
+                        "id": d.name,
+                        "prompt": data.get("prompt", ""),
+                        "timestamp": d.name.split("-")[0],
+                    }
+                )
+            except Exception:
+                pass
     try:
         all_sessions = session_command("list", "--all")
-        hidden_ids = {item["id"] for item in all_sessions if item.get("deleted")}
-        sessions = [item for item in sessions if item["id"] not in hidden_ids]
-        backend_sessions = [item for item in all_sessions if not item.get("deleted")]
-        titles = {item["id"]: item["prompt"] for item in backend_sessions}
-        for item in sessions:
-            item["prompt"] = titles.get(item["id"], item["prompt"])
-        known_ids = {item["id"] for item in sessions}
-        sessions.extend(item for item in backend_sessions if item["id"] not in known_ids)
+        if deleted_only:
+            sessions = [item for item in all_sessions if item.get("deleted")]
+        else:
+            hidden_ids = {item["id"] for item in all_sessions if item.get("deleted")}
+            if not include_deleted:
+                sessions = [item for item in sessions if item["id"] not in hidden_ids]
+            visible_backend = (
+                all_sessions
+                if include_deleted
+                else [item for item in all_sessions if not item.get("deleted")]
+            )
+            by_id = {item["id"]: item for item in visible_backend}
+            for item in sessions:
+                backend_item = by_id.get(item["id"])
+                if backend_item is not None:
+                    item["prompt"] = backend_item.get("prompt") or item["prompt"]
+                    if backend_item.get("timestamp"):
+                        item["timestamp"] = backend_item["timestamp"]
+            known_ids = {item["id"] for item in sessions}
+            sessions.extend(item for item in visible_backend if item["id"] not in known_ids)
     except (RuntimeError, OSError, ValueError):
-        pass  # Legacy UI-only histories remain available before the CLI is built.
+        if deleted_only:
+            return []
+        # Legacy UI-only histories remain available before the CLI is built.
+    epoch_min = datetime.min.replace(tzinfo=UTC)
+    sessions.sort(
+        key=lambda item: (
+            _parse_session_timestamp(str(item.get("timestamp", ""))) or epoch_min,
+            str(item.get("id", "")),
+        ),
+        reverse=True,
+    )
     if workspace_id is None:
         return sessions
     workspaces = _read_workspaces()
@@ -249,6 +290,20 @@ def _build_history_choices(
     return choices, value
 
 
+def _build_deleted_choices(
+    workspace_id: str | None = DEFAULT_WORKSPACE_ID,
+) -> tuple[list[tuple[str, str]], None]:
+    sessions = get_sessions(workspace_id, deleted_only=True)
+    choices: list[tuple[str, str]] = []
+    for s in sessions:
+        lbl = _short(str(s.get("prompt") or "Empty session"), 40)
+        ts = _format_session_timestamp(str(s.get("timestamp") or ""))
+        if ts:
+            lbl = f"{lbl} ({ts})"
+        choices.append((lbl, s["id"]))
+    return choices, None
+
+
 _ACTIVE_RUN_STATUSES = frozenset({"running", "waiting", "cancelling"})
 _NEW_CHAT_DRAFT_KEY = "__new__"
 _LOAD_SESSION_OUTPUT_COUNT = 12
@@ -293,6 +348,28 @@ def _pop_draft(
     return _normalize_draft(saved)
 
 
+def _failed_navigation_result(
+    message: str,
+    current_sid: str | None,
+    workspace_id: str,
+) -> tuple[Any, ...]:
+    choices, value = _build_history_choices(current_sid, workspace_id)
+    return (
+        gr.skip(),
+        gr.skip(),
+        gr.skip(),
+        "error",
+        message,
+        gr.skip(),
+        gr.skip(),
+        gr.skip(),
+        gr.update(choices=choices, value=value),
+        gr.skip(),
+        gr.skip(),
+        gr.skip(),
+    )
+
+
 def _load_session_into_state(
     sid: str,
     workspace_id: str = DEFAULT_WORKSPACE_ID,
@@ -304,24 +381,30 @@ def _load_session_into_state(
     if not sid or current_status in _ACTIVE_RUN_STATUSES or is_run_active(current_sid):
         return tuple(gr.skip() for _ in range(_LOAD_SESSION_OUTPUT_COUNT))
     if not all(char.isascii() and (char.isalnum() or char in "-_") for char in sid):
-        raise gr.Error("Invalid session identity")
+        return _failed_navigation_result(
+            "Invalid session identity; previous selection is preserved.",
+            current_sid,
+            workspace_id,
+        )
     session_dir = get_sessions_root() / sid
     backend_messages = None
     try:
-        backend_messages = session_command("show", sid, "--workspace", workspace_id)["messages"]
+        shown = session_command("show", sid, "--workspace", workspace_id)
+        if isinstance(shown, dict) and isinstance(shown.get("messages"), list):
+            backend_messages = shown["messages"]
     except RuntimeError as error:
         if "another workspace" in str(error) or "deleted" in str(error):
-            raise gr.Error(str(error)) from error
+            return _failed_navigation_result(
+                f"{error}; previous selection is preserved.",
+                current_sid,
+                workspace_id,
+            )
     except (OSError, ValueError):
         pass
     if not session_dir.exists() or not (session_dir / "messages.ndjson").exists():
         if backend_messages is not None:
-            loaded: list[dict] = [
-                rendered
-                for message in backend_messages
-                if message.get("role") != "system"
-                and (rendered := _backend_message(message)) is not None
-            ]
+            loaded = _render_backend_messages(backend_messages)
+            choices, _ = _build_history_choices(sid, workspace_id)
             updated_drafts = _store_draft(drafts, current_sid, current_prompt)
             restored_draft = _pop_draft(updated_drafts, sid)
             return (
@@ -333,12 +416,16 @@ def _load_session_into_state(
                 None,
                 None,
                 None,
-                gr.update(value=sid),
+                gr.update(choices=choices, value=sid),
                 loaded,
                 gr.update(value=restored_draft),
                 updated_drafts,
             )
-        raise gr.Error("Conversation could not be loaded; previous selection is preserved.")
+        return _failed_navigation_result(
+            "Conversation could not be loaded; previous selection is preserved.",
+            current_sid,
+            workspace_id,
+        )
 
     req_file = session_dir / "request.json"
     events_file = session_dir / "events.ndjson"
@@ -544,32 +631,155 @@ def _inspect_trace(sid: str | None) -> tuple[str, str | None]:
     return raw, str(export_path)
 
 
-def _backend_message(message: dict) -> dict | None:
-    role = message.get("role", "assistant")
-    content = message.get("content", "")
+def _tool_result_output(content: Any) -> str:
+    if isinstance(content, str):
+        return content
     if isinstance(content, list):
-        parts = []
-        for block in content:
-            if block.get("type") in {"tool_use", "tool_result", "thinking", "redacted_thinking"}:
-                parts.append(_fence(json.dumps(block, ensure_ascii=False), "json"))
-            elif block.get("type") == "text":
-                parts.append(str(block.get("text", "")))
-            elif block.get("type") == "image":
-                source = block.get("source", {})
-                if source.get("type") == "base64":
-                    parts.append(
-                        f"![image](data:{source.get('media_type')};base64,{source.get('data')})"
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+            elif isinstance(item, dict) and item.get("type") == "image":
+                parts.append("[image attachment]")
+            else:
+                parts.append(json.dumps(item, ensure_ascii=False))
+        return "\n".join(parts)
+    return json.dumps(content, ensure_ascii=False) if content is not None else ""
+
+
+def _render_backend_messages(backend_messages: list[dict]) -> list[dict]:
+    """Render Cersei's authoritative JSONL transcript in original turn/tool order."""
+    rendered: list[dict] = []
+    tool_names: dict[str, str] = {}
+    pending_image_only_user = False
+
+    def flush_user(previews: list[str], texts: list[str]) -> None:
+        nonlocal pending_image_only_user
+        text = "\n".join(t for t in texts if t)
+        if not previews and not text:
+            return
+        if (
+            pending_image_only_user
+            and not previews
+            and text
+            and rendered
+            and rendered[-1].get("role") == "user"
+        ):
+            rendered[-1]["content"] = str(rendered[-1].get("content", "")) + text
+            pending_image_only_user = False
+            return
+        body = "".join(previews) + text
+        rendered.append({"role": "user", "content": body})
+        pending_image_only_user = bool(previews) and not text
+
+    for message in backend_messages:
+        role = message.get("role", "assistant")
+        if role == "system":
+            continue
+        content = message.get("content", "")
+
+        if role == "tool" or message.get("tool_calls"):
+            pending_image_only_user = False
+            rendered.append(
+                {
+                    "role": "assistant",
+                    "content": _fence(json.dumps(message, ensure_ascii=False), "json"),
+                    "kind": "tool",
+                    "status": "done",
+                }
+            )
+            continue
+
+        if isinstance(content, str):
+            if role == "user":
+                flush_user([], [content])
+            elif content:
+                pending_image_only_user = False
+                rendered.append({"role": "assistant", "content": content, "status": "done"})
+            continue
+
+        if not isinstance(content, list):
+            continue
+
+        if role == "user":
+            previews: list[str] = []
+            texts: list[str] = []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type")
+                if btype == "text":
+                    text = str(block.get("text", ""))
+                    if text:
+                        texts.append(text)
+                elif btype == "image":
+                    source = block.get("source", {})
+                    if source.get("type") == "base64":
+                        previews.append(
+                            f"![image](data:{source.get('media_type')};base64,{source.get('data')})\n\n"
+                        )
+                elif btype == "tool_result":
+                    flush_user(previews, texts)
+                    previews.clear()
+                    texts.clear()
+                    pending_image_only_user = False
+                    tool_use_id = str(block.get("tool_use_id") or "")
+                    name = tool_names.get(tool_use_id, "tool")
+                    output = _tool_result_output(block.get("content", ""))
+                    is_error = bool(block.get("is_error", False))
+                    rendered.append(
+                        _tool_event_message(
+                            {"name": name, "output": output, "is_error": is_error},
+                            "result",
+                        )
                     )
-        content = "\n".join(parts)
-    if role == "tool" or message.get("tool_calls"):
-        return {
-            "role": "assistant",
-            "content": _fence(json.dumps(message, ensure_ascii=False), "json"),
-            "kind": "tool",
-        }
-    if not content:
-        return None
-    return {"role": "user" if role == "user" else "assistant", "content": str(content)}
+            flush_user(previews, texts)
+        else:
+            pending_image_only_user = False
+            asst_parts: list[str] = []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type")
+                if btype == "text":
+                    text = str(block.get("text", ""))
+                    if text:
+                        asst_parts.append(text)
+                elif btype == "tool_use":
+                    if asst_parts:
+                        rendered.append(
+                            {
+                                "role": "assistant",
+                                "content": "".join(asst_parts),
+                                "status": "done",
+                            }
+                        )
+                        asst_parts.clear()
+                    tool_id = str(block.get("id") or "")
+                    name = str(block.get("name") or "tool")
+                    if tool_id:
+                        tool_names[tool_id] = name
+                    tool_msg = _tool_event_message(
+                        {"name": name, "arguments": block.get("input", {})},
+                        "request",
+                    )
+                    tool_msg["status"] = "done"
+                    rendered.append(tool_msg)
+            if asst_parts:
+                rendered.append(
+                    {
+                        "role": "assistant",
+                        "content": "".join(asst_parts),
+                        "status": "done",
+                    }
+                )
+
+    return rendered
+
+
+def _backend_message(message: dict) -> dict | None:
+    rendered = _render_backend_messages([message])
+    return rendered[0] if rendered else None
 
 
 _IMAGE_MARKDOWN_RE = re.compile(r"!\[image\]\(data:[^)]+\)\s*")
@@ -640,11 +850,7 @@ def _merge_backend_and_local_messages(
 ) -> list[dict]:
     if not backend_messages:
         return local_messages
-    rendered_backend = [
-        rendered
-        for message in backend_messages
-        if message.get("role") != "system" and (rendered := _backend_message(message)) is not None
-    ]
+    rendered_backend = _render_backend_messages(backend_messages)
     if not rendered_backend:
         return local_messages
     if not local_messages:
@@ -1373,13 +1579,74 @@ def _fork_session(
     )
 
 
-def _rename_chat(sid: str, title: str, workspace_id: str):
+def _rename_chat(
+    sid: str | None,
+    title: str,
+    workspace_id: str,
+    current_status: str | None = None,
+):
+    if current_status in _ACTIVE_RUN_STATUSES or is_run_active(sid):
+        raise gr.Error("This conversation is still running. Press Stop before renaming.")
+    if not sid:
+        raise gr.Error("Select a saved conversation before renaming.")
     try:
         session_command("rename", sid, title, "--workspace", workspace_id)
     except (RuntimeError, OSError, ValueError) as error:
         raise gr.Error(str(error)) from error
     choices, value = _build_history_choices(sid, workspace_id)
     return gr.update(choices=choices, value=value)
+
+
+def _delete_chat(
+    sid: str | None,
+    workspace_id: str = DEFAULT_WORKSPACE_ID,
+    current_status: str | None = None,
+    current_prompt: Any = None,
+    drafts: dict[str, dict[str, Any]] | None = None,
+):
+    if current_status in _ACTIVE_RUN_STATUSES or is_run_active(sid):
+        raise gr.Error("This conversation is still running. Press Stop before deleting.")
+    if not sid:
+        raise gr.Error("Select a saved conversation before deleting.")
+    try:
+        session_command("delete", sid, "--workspace", workspace_id)
+    except (RuntimeError, OSError, ValueError) as error:
+        raise gr.Error(str(error)) from error
+    cleared = _clear_state(
+        "Conversation hidden. Restore it from Deleted conversations if needed.",
+        workspace_id,
+        sid,
+        current_status,
+        current_prompt,
+        drafts,
+        preserve_draft=False,
+    )
+    deleted_choices, _ = _build_deleted_choices(workspace_id)
+    return (*cleared, gr.update(choices=deleted_choices, value=None))
+
+
+def _restore_chat(
+    deleted_sid: str | None,
+    current_sid: str | None,
+    workspace_id: str = DEFAULT_WORKSPACE_ID,
+    current_status: str | None = None,
+):
+    if current_status in _ACTIVE_RUN_STATUSES or is_run_active(current_sid):
+        raise gr.Error("This conversation is still running. Press Stop before restoring.")
+    if not deleted_sid:
+        raise gr.Error("Select a deleted conversation to restore.")
+    try:
+        session_command("restore", deleted_sid, "--workspace", workspace_id)
+    except (RuntimeError, OSError, ValueError) as error:
+        raise gr.Error(str(error)) from error
+    choices, value = _build_history_choices(current_sid, workspace_id)
+    deleted_choices, _ = _build_deleted_choices(workspace_id)
+    return (
+        gr.update(choices=choices, value=value),
+        gr.update(choices=deleted_choices, value=None),
+        "done",
+        "Conversation restored.",
+    )
 
 
 def _rename_workspace(workspace_id: str, name: str):
@@ -1611,8 +1878,28 @@ with gr.Blocks(
                     )
                     with gr.Row(elem_classes=["inline-action-row"]):
                         rename_chat_btn = gr.Button("Rename conversation", size="sm", min_width=0)
+                        delete_chat_btn = gr.Button(
+                            "Delete conversation",
+                            size="sm",
+                            min_width=0,
+                            elem_classes=["btn-secondary-custom"],
+                        )
                         clear_btn = gr.Button(
                             "Reset transcript",
+                            size="sm",
+                            min_width=0,
+                            elem_classes=["btn-secondary-custom"],
+                        )
+                    with gr.Row(elem_classes=["inline-action-row"]):
+                        deleted_chats_dropdown = gr.Dropdown(
+                            label="Deleted conversations",
+                            choices=[],
+                            value=None,
+                            interactive=True,
+                            elem_classes=["agent-settings-card"],
+                        )
+                        restore_chat_btn = gr.Button(
+                            "Restore conversation",
                             size="sm",
                             min_width=0,
                             elem_classes=["btn-secondary-custom"],
@@ -1651,12 +1938,22 @@ with gr.Blocks(
                         )
                         pending_html = gr.HTML(elem_classes=["pending-upload"])
 
+    def _refresh_deleted(workspace_id):
+        choices, _ = _build_deleted_choices(workspace_id)
+        return gr.update(choices=choices, value=None)
+
     _view_outputs = [active_view, chat_view, settings_view, settings_nav_btn]
     settings_nav_btn.click(
         _toggle_settings_view,
         inputs=[active_view],
         outputs=_view_outputs,
         queue=False,
+        show_progress="hidden",
+        api_visibility="private",
+    ).then(
+        _refresh_deleted,
+        inputs=[workspace_selector],
+        outputs=[deleted_chats_dropdown],
         show_progress="hidden",
         api_visibility="private",
     )
@@ -1677,8 +1974,34 @@ with gr.Blocks(
 
     rename_chat_btn.click(
         _rename_chat,
-        inputs=[session_id, conversation_title, workspace_selector],
+        inputs=[session_id, conversation_title, workspace_selector, status],
         outputs=[history_radio],
+        api_visibility="private",
+    )
+    delete_chat_btn.click(
+        _delete_chat,
+        inputs=[session_id, workspace_selector, status, prompt, drafts],
+        outputs=[
+            messages,
+            session_id,
+            artifacts,
+            status,
+            status_detail,
+            resolved_backend,
+            pending_image,
+            pending_image_name,
+            prompt,
+            history_radio,
+            drafts,
+            chatbot,
+            deleted_chats_dropdown,
+        ],
+        api_visibility="private",
+    )
+    restore_chat_btn.click(
+        _restore_chat,
+        inputs=[deleted_chats_dropdown, session_id, workspace_selector, status],
+        outputs=[history_radio, deleted_chats_dropdown, status, status_detail],
         api_visibility="private",
     )
     rename_workspace_btn.click(
@@ -1797,6 +2120,12 @@ with gr.Blocks(
             drafts,
             chatbot,
         ],
+        api_visibility="private",
+    ).then(
+        _refresh_deleted,
+        inputs=[workspace_selector],
+        outputs=[deleted_chats_dropdown],
+        show_progress="hidden",
         api_visibility="private",
     )
 
@@ -1997,6 +2326,10 @@ with gr.Blocks(
             gr.update(interactive=enabled),
             gr.update(interactive=enabled),
             gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
+            gr.update(interactive=enabled),
             gr.update(interactive=enabled, submit_btn=enabled, stop_btn=active),
         )
 
@@ -2015,6 +2348,10 @@ with gr.Blocks(
             clear_btn,
             fork_btn,
             create_workspace_btn,
+            rename_chat_btn,
+            delete_chat_btn,
+            deleted_chats_dropdown,
+            restore_chat_btn,
             prompt,
         ],
         show_progress="hidden",
@@ -2069,6 +2406,12 @@ with gr.Blocks(
         _refresh_history,
         inputs=[session_id, workspace_selector],
         outputs=[history_radio],
+        show_progress="hidden",
+        api_visibility="private",
+    ).then(
+        _refresh_deleted,
+        inputs=[workspace_selector],
+        outputs=[deleted_chats_dropdown],
         show_progress="hidden",
         api_visibility="private",
     )

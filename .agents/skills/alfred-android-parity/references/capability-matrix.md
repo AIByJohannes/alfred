@@ -40,7 +40,7 @@ Never run paid model calls automatically during routine deterministic parity che
 
 | Capability | Deterministic Desktop Anchors | Current Gap / Remaining Acceptance Work |
 |---|---|---|
-| **History, resume & fork** | `tests/test_parity_contract.py` (`test_native_backend_fork_reopens_in_gradio_without_a_model_request`), `tests/test_app.py`, Rust `history::tests::fork_copies_exact_model_context_and_preserves_source` | Live cross-interface model eval; Gradio delete/restore controls; Android scenario run |
+| **History, resume & fork** | `tests/test_parity_contract.py` (`test_native_backend_fork_reopens_in_gradio_without_a_model_request`, `test_native_cross_interface_resume_tool_metadata_rename_and_recoverable_delete`), `tests/test_app.py`, Rust `history::tests::fork_copies_exact_model_context_and_preserves_source` | Live cross-interface model eval; Android scenario run |
 | **Workspaces & directory assignments** | Rust `history::tests::workspace_search_cannot_read_another_workspaces_chat`, `tests/test_app.py` workspace/draft isolation tests | Per-workspace directory/vault assignment parity across Gradio/TUI/Android; migration recovery |
 | **Structured clarification (`ask_user`)** | `test_clarification_answers_resume_the_same_acp_process`, Rust `clarification::tests::stale_or_empty_answers_never_resolve_a_question` | Live provider-driven end-to-end eval across interfaces |
 | **Cancellation & failure reporting** | `test_acp_stop_keeps_stdin_open_and_prevents_overlapping_turns`, `test_gradio_never_displays_non_success_as_done`, Rust `tests::cancellation_stays_active_until_the_agent_finishes` | Live provider/tool cancel eval and interactive TUI exercise |

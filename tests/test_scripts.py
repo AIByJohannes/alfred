@@ -497,3 +497,28 @@ for line in sys.stdin:
     }
     assert result[-1]["result"] == "completed"
     assert pending_question("question-run") is None
+
+
+def test_ensure_session_avoids_backend_session_collision(tmp_path, monkeypatch):
+    import uuid
+
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    backend_root = tmp_path / "backend-sessions"
+    backend_root.mkdir(parents=True)
+    monkeypatch.setenv("ALFRED_SESSIONS_ROOT", str(backend_root))
+    monkeypatch.setattr("scripts.common.timestamp", lambda: "20261207T120000Z")
+
+    colliding = uuid.UUID("11111111-1111-1111-1111-111111111111")
+    fresh = uuid.UUID("22222222-2222-2222-2222-222222222222")
+    (backend_root / f"20261207T120000Z-{colliding.hex[:8]}.jsonl").write_text(
+        '{"role":"user","content":"Keep me"}\n', encoding="utf-8"
+    )
+    generated = iter([colliding, fresh])
+    monkeypatch.setattr("scripts.common.uuid4", lambda: next(generated))
+
+    session_id, session_dir = ensure_session()
+    assert session_id == f"20261207T120000Z-{fresh.hex[:8]}"
+    assert session_dir.is_dir()
+    assert (backend_root / f"20261207T120000Z-{colliding.hex[:8]}.jsonl").read_text(
+        encoding="utf-8"
+    ) == '{"role":"user","content":"Keep me"}\n'
