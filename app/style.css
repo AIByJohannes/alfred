@@ -642,61 +642,6 @@ div.column:has(> #main-chat) {
   min-width: 0 !important;
 }
 
-#settings-view .settings-voice-accordion {
-  background: var(--bg-secondary) !important;
-  border: 1px solid var(--panel-border) !important;
-  border-radius: var(--radius) !important;
-  padding: 0 !important;
-  overflow: hidden !important;
-}
-
-#settings-view .settings-voice-accordion > button.label-wrap {
-  width: 100% !important;
-  margin: 0 !important;
-  padding: 0.75rem 1.15rem !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  background: transparent !important;
-  color: var(--text) !important;
-  font-size: 0.86rem !important;
-  font-weight: 500 !important;
-}
-
-#settings-view .settings-voice-accordion > button.label-wrap .icon {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  width: 16px !important;
-  height: 16px !important;
-  font-size: 0 !important;
-  line-height: 0 !important;
-  color: var(--text-muted) !important;
-  transform: rotate(-90deg) !important;
-  transition: transform 0.18s ease, color 0.15s ease !important;
-}
-
-#settings-view .settings-voice-accordion > button.label-wrap .icon::after {
-  content: "" !important;
-  display: block !important;
-  width: 14px !important;
-  height: 14px !important;
-  background-color: currentColor !important;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
-    center / contain no-repeat !important;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
-    center / contain no-repeat !important;
-}
-
-#settings-view .settings-voice-accordion > button.label-wrap.open .icon {
-  transform: rotate(0deg) !important;
-  color: var(--text) !important;
-}
-
-#settings-view .settings-voice-accordion > [data-testid="accordion-content"] {
-  padding: 0 1.15rem 1rem !important;
-}
-
 .header-row {
   display: flex !important;
   flex-wrap: nowrap !important;
@@ -875,9 +820,7 @@ div.column:has(> #main-chat) {
 .status-slot > div:empty,
 .artifacts-panel:empty,
 .artifacts-panel > div:empty,
-.artifacts-panel:not(:has(.artifact-card)),
-.pending-upload:empty,
-.pending-upload > div:empty {
+.artifacts-panel:not(:has(.artifact-card)) {
   display: none !important;
 }
 
@@ -1070,40 +1013,6 @@ div.column:has(> #main-chat) {
   border-color: rgba(224, 108, 117, 0.7) !important;
 }
 
-.voice-accordion {
-  flex-shrink: 0 !important;
-  background: transparent !important;
-  border: 1px solid var(--panel-border) !important;
-  border-radius: 12px !important;
-  box-shadow: none !important;
-  padding: 0.25rem 0.75rem !important;
-}
-
-.voice-row {
-  align-items: center !important;
-  gap: 0.65rem !important;
-}
-
-.toolbar-file-upload button {
-  background: transparent !important;
-  color: var(--text-muted) !important;
-  border: 1px solid var(--panel-border) !important;
-  border-radius: 10px !important;
-  padding: 0.4rem 0.75rem !important;
-  font-size: 0.82rem !important;
-  transition: background-color 0.15s ease, color 0.15s ease !important;
-  box-shadow: none !important;
-}
-
-.toolbar-file-upload button:hover {
-  background: rgba(171, 178, 191, 0.09) !important;
-  color: var(--text) !important;
-}
-
-.pending-upload {
-  flex-shrink: 0 !important;
-}
-
 .btn-secondary-custom {
   background: transparent !important;
   color: var(--text-muted) !important;
@@ -1185,13 +1094,7 @@ div.column:has(> #main-chat) {
     min-height: 44px !important;
   }
 
-  .voice-row {
-    flex-wrap: wrap !important;
-    gap: 0.5rem !important;
-  }
-
-  .btn-secondary-custom,
-  .toolbar-file-upload button {
+  .btn-secondary-custom {
     min-height: 36px !important;
   }
 }

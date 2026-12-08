@@ -45,8 +45,6 @@ def test_app_has_core_controls():
         "cwd",
         "fs_backend",
         "multimodal",
-        "audio_upload",
-        "voice_audio",
         "clear_btn",
         "new_session_btn",
         "history_radio",
@@ -266,15 +264,12 @@ def test_status_detail_is_html_escaped():
     assert "&lt;script&gt;" in out
 
 
-def test_artifact_and_pending_labels_are_html_escaped():
-    from app.app import _render_artifacts, _render_pending
+def test_artifact_labels_are_html_escaped():
+    from app.app import _render_artifacts
 
     artifacts = _render_artifacts([{"label": "<img src=x>", "path": "/tmp/<b>.txt"}])
     assert "<img" not in artifacts
     assert "<b>" not in artifacts
-
-    pending = _render_pending("<iframe></iframe>")
-    assert "<iframe>" not in pending
 
 
 def test_new_chat_clears_view_state_but_keeps_persisted_sessions(tmp_path, monkeypatch):
@@ -303,18 +298,6 @@ def test_fork_detaches_from_session_without_dropping_transcript():
 
     assert messages == transcript
     assert session_id is None
-
-
-def test_transcription_failure_preserves_existing_draft():
-    import asyncio
-
-    from app.app import _transcribe_and_fill
-
-    draft = {"text": "keep this draft", "files": []}
-    text, status, _detail = asyncio.run(_transcribe_and_fill("/nonexistent/audio.webm", draft))
-
-    assert text == "keep this draft"
-    assert status == "idle"
 
 
 def test_loading_history_restores_assistant_reply(tmp_path, monkeypatch):
@@ -367,11 +350,22 @@ def test_loading_history_marks_failed_runs(tmp_path, monkeypatch):
     assert messages[-1]["status"] == "error"
 
 
-def test_voice_controls_are_in_normal_flow():
+def test_voice_uses_inline_composer_without_legacy_fallback_accordion():
+    from app.app import demo
+
     css = Path("app/style.css").read_text(encoding="utf-8")
-    # The floating popover that covered the transcript must not come back.
     assert ".voice-audio" not in css
-    assert ".voice-accordion" in css
+    assert ".voice-accordion" not in css
+    assert ".settings-voice-accordion" not in css
+
+    by_elem_id = {comp.get("props", {}).get("elem_id"): comp for comp in demo.config["components"]}
+    prompt_props = by_elem_id["input-container"]["props"]
+    assert "microphone" in prompt_props["sources"]
+    assert "audio" in prompt_props["file_types"]
+    assert not any(
+        comp.get("props", {}).get("label") == "Voice upload & fallback"
+        for comp in demo.config["components"]
+    )
 
 
 def test_style_has_no_external_font_requests():

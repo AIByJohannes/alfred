@@ -263,18 +263,6 @@ def _render_artifacts(arts: list[dict]) -> str:
     return "".join(parts)
 
 
-def _render_pending(name: str | None) -> str:
-    if not name:
-        return ""
-    safe = html.escape(str(name))
-    return (
-        '<span style="color:var(--success);font-size:0.85rem;padding:0.25rem 0.5rem;'
-        "background:rgba(152,195,121,0.1);border-radius:4px;"
-        'border:1px solid rgba(152,195,121,0.3)">'
-        f"📷 {safe}</span>"
-    )
-
-
 def _build_history_choices(
     sid: str | None, workspace_id: str | None = DEFAULT_WORKSPACE_ID
 ) -> tuple[list[tuple[str, str]], str | None]:
@@ -1074,26 +1062,6 @@ async def _transcribe_audio_entries(entries: list[Any]) -> tuple[str, str | None
     except Exception as e:
         return "", str(e)
     return " ".join(parts).strip(), None
-
-
-def _current_text(payload: Any) -> str:
-    text, _ = _parse_prompt_payload(payload)
-    return text
-
-
-async def _transcribe_and_fill(audio_path: str, current_prompt: Any) -> tuple[str, str, str]:
-    fallback = _current_text(current_prompt)
-    if not audio_path:
-        return fallback, "idle", "Standing by."
-    p = Path(audio_path)
-    if not p.exists():
-        return fallback, "idle", "Standing by."
-    text, error = await _transcribe_audio_entries([str(p)])
-    if error:
-        return fallback, "error", f"Transcription error: {error}"
-    if text:
-        return text, "idle", "Transcription ready."
-    return fallback, "idle", "Audio transcription empty."
 
 
 _SEND_OUTPUT_COUNT = 11
@@ -1912,28 +1880,6 @@ with gr.Blocks(
                         interactive=False,
                     )
 
-                with gr.Accordion(
-                    "Voice upload & fallback",
-                    open=False,
-                    elem_classes=["voice-accordion", "settings-voice-accordion"],
-                ):
-                    with gr.Row(elem_classes=["voice-row"]):
-                        audio_upload = gr.UploadButton(
-                            "Upload audio",
-                            file_types=["audio"],
-                            size="sm",
-                            min_width=0,
-                            elem_classes=["toolbar-file-upload"],
-                        )
-                        voice_audio = gr.Audio(
-                            sources=["microphone"],
-                            type="filepath",
-                            label="Record",
-                            show_label=True,
-                            elem_classes=["voice-audio"],
-                        )
-                        pending_html = gr.HTML(elem_classes=["pending-upload"])
-
     def _refresh_deleted(workspace_id):
         choices, _ = _build_deleted_choices(workspace_id)
         return gr.update(choices=choices, value=None)
@@ -2068,13 +2014,6 @@ with gr.Blocks(
         _render_artifacts,
         inputs=[artifacts],
         outputs=[artifacts_html],
-        show_progress="hidden",
-        api_visibility="private",
-    )
-    pending_image_name.change(
-        _render_pending,
-        inputs=[pending_image_name],
-        outputs=[pending_html],
         show_progress="hidden",
         api_visibility="private",
     )
@@ -2219,34 +2158,6 @@ with gr.Blocks(
             prompt,
             drafts,
         ],
-        api_visibility="private",
-    ).success(
-        _show_chat_view,
-        outputs=_view_outputs,
-        queue=False,
-        show_progress="hidden",
-        api_visibility="private",
-    )
-
-    # Audio file upload -> transcribe to prompt
-    audio_upload.upload(
-        _transcribe_and_fill,
-        inputs=[audio_upload, prompt],
-        outputs=[prompt, status, status_detail],
-        api_visibility="private",
-    ).success(
-        _show_chat_view,
-        outputs=_view_outputs,
-        queue=False,
-        show_progress="hidden",
-        api_visibility="private",
-    )
-
-    # Microphone recording -> transcribe to prompt
-    voice_audio.stop_recording(
-        _transcribe_and_fill,
-        inputs=[voice_audio, prompt],
-        outputs=[prompt, status, status_detail],
         api_visibility="private",
     ).success(
         _show_chat_view,
