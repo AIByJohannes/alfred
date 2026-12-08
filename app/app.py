@@ -2370,6 +2370,8 @@ app = demo
 # This avoids hardcoding a palette and keeps native theme variables authoritative.
 _FORCE_DARK_HEAD = """
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="icon" type="image/png" href="/favicon.ico" />
+<link rel="apple-touch-icon" href="/pwa_icon/192" />
 <script>
 (function () {
   var url = new URL(window.location.href);
@@ -2455,6 +2457,7 @@ def get_launch_config() -> dict[str, Any]:
         "auth": auth,
         "auth_message": "Sign in to access Alfred." if auth else None,
         "pwa": True,
+        "favicon_path": str(Path(__file__).parent / "favicon.png"),
         "ssl_certfile": raw_cert,
         "ssl_keyfile": raw_key,
         "ssl_verify": ssl_verify,
@@ -2518,6 +2521,7 @@ if __name__ == "__main__":
         auth=launch_config["auth"],
         auth_message=launch_config["auth_message"],
         pwa=launch_config["pwa"],
+        favicon_path=launch_config["favicon_path"],
         ssl_certfile=launch_config["ssl_certfile"],
         ssl_keyfile=launch_config["ssl_keyfile"],
         ssl_verify=launch_config["ssl_verify"],

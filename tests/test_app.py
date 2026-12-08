@@ -773,6 +773,10 @@ def test_launch_config_defaults_to_localhost_without_auth(monkeypatch):
     assert config["auth"] is None
     assert config["auth_message"] is None
     assert config["pwa"] is True
+    favicon_path = Path(config["favicon_path"])
+    assert favicon_path.name == "favicon.png"
+    assert favicon_path.is_file()
+    assert favicon_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
 def test_launch_config_supports_lan_host_port_and_multi_user_auth(monkeypatch):
