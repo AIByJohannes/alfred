@@ -1124,6 +1124,7 @@ div.column:has(> #main-chat) {
 
 .status-slot:empty,
 .status-slot > div:empty,
+.status-slot:not(:has(.status-banner)),
 .artifacts-panel:empty,
 .artifacts-panel > div:empty,
 .artifacts-panel:not(:has(.artifact-card)) {
@@ -1146,12 +1147,6 @@ div.column:has(> #main-chat) {
   color: var(--accent) !important;
   border-color: rgba(97, 175, 239, 0.35) !important;
   background: rgba(97, 175, 239, 0.08) !important;
-}
-
-.status-banner.status-done {
-  color: var(--success) !important;
-  border-color: rgba(152, 195, 121, 0.35) !important;
-  background: rgba(152, 195, 121, 0.08) !important;
 }
 
 .status-banner.status-error {

@@ -222,15 +222,12 @@ def get_sessions(
 
 
 def _render_status(st: str, dt: str) -> str:
-    if st == "idle":
-        # Idle is the quiet default: no banner noise.
+    if st in {"idle", "done"}:
+        # Quiet defaults: no banner noise when idle or after a turn completes.
         return ""
     if st in {"running", "waiting", "cancelling"}:
         icon = '<i class="fas fa-spinner fa-spin"></i> '
         cls = "status-running"
-    elif st == "done":
-        icon = '<i class="fas fa-check-circle"></i> '
-        cls = "status-done"
     else:
         icon = '<i class="fas fa-exclamation-triangle"></i> '
         cls = "status-error"

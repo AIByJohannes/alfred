@@ -251,8 +251,8 @@ def test_idle_run_state_shows_no_status_banner():
     from app.app import _render_status
 
     assert _render_status("idle", "Standing by.") == ""
+    assert _render_status("done", "completed") == ""
     assert "status-running" in _render_status("running", "Working")
-    assert "status-done" in _render_status("done", "Done")
     assert "status-error" in _render_status("error", "Boom")
 
 
