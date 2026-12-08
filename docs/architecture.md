@@ -7,7 +7,7 @@ This repository is a local-first orchestration layer around the Rust `alfred` bi
 - **Gradio workbench**: local UI for prompt submission and streamed output; imports Python wrappers directly
 - **Python wrappers**: inference, filesystem-agent execution, and web-grounded helper scripts
 - **Rust `alfred` binary**: filesystem-capable agent runtime with TUI, ACP transport, and Agent Skills discovery
-- **Filesystem runtime**: session logs, artifacts, and results under `.alfred-runtime/`
+- **Filesystem runtime**: settings, sessions, memory, models, and run artifacts under `~/.alfred/` (runtime traces default to `~/.alfred/runtime/`)
 
 ## Flow
 
@@ -19,7 +19,7 @@ graph TD
     UI[Gradio Workbench]
     PY[Python Wrappers]
     CLI[cli/ / alfred run --jsonl]
-    FS[(.alfred-runtime)]
+    FS[(~/.alfred)]
     LLM[OpenRouter]
 
     User --> UI
@@ -68,7 +68,7 @@ The `alfred acp` subcommand implements an Agent Communication Protocol (ACP) ser
 { "type": "error",         "message": "...", "exit_code": null }
 ```
 
-The Python filesystem-agent wrapper launches `alfred acp`, sends the session and prompt envelopes, and persists the returned events in `.alfred-runtime/` through the same contract used by the workbench.
+The Python filesystem-agent wrapper launches `alfred acp`, sends the session and prompt envelopes, and persists the returned events under `~/.alfred/runtime/` (or `ALFRED_RUNTIME_ROOT`) through the same contract used by the workbench.
 
 ## Responsibilities
 
@@ -105,7 +105,7 @@ adaptive technical explanations.
 
 Configured MCP servers are connected at startup. Their discovered tools are available to the agent
 through the permissioned `mcp_call` bridge, which routes a tool name and JSON arguments to the
-owning server. Define stdio servers in `~/.config/alfred/config.toml`:
+owning server. Define stdio servers in `~/.alfred/config.toml`:
 
 ```toml
 [[mcp_servers]]
@@ -118,10 +118,11 @@ args = ["mcp", "serve"]
 
 | Variable                     | Default                                             | Purpose                                                                      |
 |------------------------------|-----------------------------------------------------|------------------------------------------------------------------------------|
+| `ALFRED_HOME`                | `~/.alfred`                                         | Root for Alfred config, sessions, memory, models, and runtime data           |
 | `ALFRED_CLI_BIN`             | auto-resolve from `cli/target/`                     | Path to `alfred` binary                                                      |
-| `ALFRED_RUNTIME_ROOT`        | `.alfred-runtime`                                   | Root for all session/event storage                                           |
+| `ALFRED_RUNTIME_ROOT`        | `~/.alfred/runtime`                                 | Root for wrapper session traces and UI cache                                 |
 | `OPENROUTER_API_KEY`         | *(required)*                                        | LLM provider key                                                             |
-| `OPENROUTER_MODEL`           | `z-ai/glm-5.3-flash`                                | Primary OpenRouter chat model (overrides `~/.config/alfred/config.toml`)     |
+| `OPENROUTER_MODEL`           | `z-ai/glm-5.3-flash`                                | Primary OpenRouter chat model (overrides `~/.alfred/config.toml`)            |
 | `OPENROUTER_FALLBACK_MODELS` | remaining supported models (`gpt-6-luna`, `v4.1`)   | Comma-separated fallback models (`none` disables failover)                   |
 
 ## Desktop parity contracts

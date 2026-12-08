@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from typing import Literal
 
 BackendType = Literal["faster-whisper", "parakeet"]
@@ -37,4 +38,11 @@ class TranscriptionConfig:
         self.vad = vad
         self.chunk_seconds = chunk_seconds
         self.batch_size = batch_size
-        self.cache_dir = cache_dir or ".alfred-runtime/models/transcription"
+        if cache_dir:
+            self.cache_dir = cache_dir
+        elif runtime_root := (os.getenv("ALFRED_RUNTIME_ROOT") or "").strip():
+            self.cache_dir = str(Path(runtime_root).expanduser() / "models" / "transcription")
+        else:
+            alfred_home = (os.getenv("ALFRED_HOME") or "").strip()
+            base = Path(alfred_home).expanduser() if alfred_home else Path.home() / ".alfred"
+            self.cache_dir = str(base / "models" / "transcription")

@@ -48,14 +48,25 @@ impl Config {
     }
 }
 
+pub fn alfred_home_dir() -> Result<PathBuf> {
+    let env_override = std::env::var("ALFRED_HOME").ok();
+    alfred_home_dir_from(env_override.as_deref(), dirs::home_dir())
+}
+
+fn alfred_home_dir_from(env_override: Option<&str>, home: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(root) = env_override.map(str::trim).filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(root));
+    }
+    let home = home.context("Could not determine home directory")?;
+    Ok(home.join(".alfred"))
+}
+
 fn get_config_path() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("Could not determine home directory")?;
-    Ok(home.join(".config").join("alfred").join("config.toml"))
+    Ok(alfred_home_dir()?.join("config.toml"))
 }
 
 pub fn get_prompts_dir() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("Could not determine home directory")?;
-    Ok(home.join(".config").join("alfred").join("prompts"))
+    Ok(alfred_home_dir()?.join("prompts"))
 }
 
 pub async fn load_system_prompt() -> Option<String> {
@@ -105,5 +116,23 @@ mod tests {
                 "deepseek/deepseek-v4.1-flash".to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn alfred_home_defaults_to_dot_alfred_and_honors_override() {
+        let default_home =
+            alfred_home_dir_from(None, Some(PathBuf::from("/home/tester"))).unwrap();
+        assert_eq!(default_home, PathBuf::from("/home/tester/.alfred"));
+
+        let blank_override =
+            alfred_home_dir_from(Some("   "), Some(PathBuf::from("/home/tester"))).unwrap();
+        assert_eq!(blank_override, PathBuf::from("/home/tester/.alfred"));
+
+        let custom = alfred_home_dir_from(
+            Some("/tmp/custom-alfred"),
+            Some(PathBuf::from("/home/tester")),
+        )
+        .unwrap();
+        assert_eq!(custom, PathBuf::from("/tmp/custom-alfred"));
     }
 }

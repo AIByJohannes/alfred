@@ -21,7 +21,7 @@ from models import (
     FsAgentBackend,
 )
 
-DEFAULT_RUNTIME_ROOT = ".alfred-runtime"
+DEFAULT_ALFRED_HOME_NAME = ".alfred"
 
 _active_runs: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
 
@@ -64,11 +64,21 @@ def get_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def get_alfred_home() -> Path:
+    configured = (os.getenv("ALFRED_HOME") or "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / DEFAULT_ALFRED_HOME_NAME
+
+
 def get_runtime_root() -> Path:
-    configured = os.getenv("ALFRED_RUNTIME_ROOT", DEFAULT_RUNTIME_ROOT)
-    root = Path(configured)
-    if not root.is_absolute():
-        root = get_repo_root() / root
+    configured = (os.getenv("ALFRED_RUNTIME_ROOT") or "").strip()
+    if configured:
+        root = Path(configured).expanduser()
+        if not root.is_absolute():
+            root = get_repo_root() / root
+    else:
+        root = get_alfred_home() / "runtime"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -80,9 +90,9 @@ def get_sessions_root() -> Path:
 
 
 def get_backend_sessions_root() -> Path:
-    if configured := os.getenv("ALFRED_SESSIONS_ROOT"):
-        return Path(configured)
-    return Path.home() / ".config" / "alfred" / "sessions"
+    if configured := (os.getenv("ALFRED_SESSIONS_ROOT") or "").strip():
+        return Path(configured).expanduser()
+    return get_alfred_home() / "sessions"
 
 
 def _session_id_in_use(candidate: str) -> bool:

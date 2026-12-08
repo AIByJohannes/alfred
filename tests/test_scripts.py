@@ -13,7 +13,10 @@ from scripts.common import (
     build_alfred_run_command,
     ensure_session,
     format_sse_event,
+    get_alfred_home,
+    get_backend_sessions_root,
     get_messages_path,
+    get_runtime_root,
     parse_cli_event,
     relay_acp_subprocess,
     select_fs_agent_backend,
@@ -28,6 +31,23 @@ def test_ensure_session_creates_runtime_tree(tmp_path, monkeypatch):
     assert session_id
     assert session_dir == tmp_path / "sessions" / session_id
     assert (session_dir / "artifacts").is_dir()
+
+
+def test_alfred_home_defaults_runtime_sessions_and_models(tmp_path, monkeypatch):
+    from transcription.config import TranscriptionConfig
+
+    alfred_home = tmp_path / "dot-alfred"
+    monkeypatch.setenv("ALFRED_HOME", str(alfred_home))
+    monkeypatch.delenv("ALFRED_RUNTIME_ROOT", raising=False)
+    monkeypatch.delenv("ALFRED_SESSIONS_ROOT", raising=False)
+
+    assert get_alfred_home() == alfred_home
+    assert get_runtime_root() == alfred_home / "runtime"
+    assert get_backend_sessions_root() == alfred_home / "sessions"
+    assert TranscriptionConfig().cache_dir == str(alfred_home / "models" / "transcription")
+
+    monkeypatch.delenv("ALFRED_HOME", raising=False)
+    assert get_alfred_home() == Path.home() / ".alfred"
 
 
 def test_format_sse_event_uses_event_name():

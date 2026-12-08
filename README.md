@@ -26,7 +26,7 @@ alfred/
 - The Rust `alfred` binary runs every agent request through its Cersei ACP transport.
 - Filesystem-agent calls support `auto` and `alfred-cli`; both require an available Rust CLI binary.
 - The Gradio workbench imports Python wrappers directly.
-- Runtime state is stored under `.alfred-runtime/`.
+- Local settings, sessions, memory, models, and runtime state are stored under `~/.alfred/` (overridable via `ALFRED_HOME`).
 - Database support is optional and not part of the default path.
 
 ## Requirements
@@ -89,10 +89,11 @@ See [`.env.example`](.env.example) for settings. The most important variables ar
 - `OPENROUTER_API_KEY`
 - `OPENROUTER_MODEL` (defaults to `z-ai/glm-5.3-flash`; alternatives: `openai/gpt-6-luna`, `deepseek/deepseek-v4.1-flash`)
 - `OPENROUTER_FALLBACK_MODELS` (optional comma-separated failover order; defaults to the remaining supported models, or `none` to disable)
+- `ALFRED_HOME` (defaults to `~/.alfred`)
 - `ALFRED_CLI_BIN`
-- `ALFRED_RUNTIME_ROOT`
+- `ALFRED_RUNTIME_ROOT` (defaults to `~/.alfred/runtime`)
 
-Saved model preferences in `~/.config/alfred/config.toml` (`openrouter_model` / `openrouter_fallback_models`) are preserved and can be switched interactively in the TUI with `/model`.
+Saved model preferences in `~/.alfred/config.toml` (`openrouter_model` / `openrouter_fallback_models`) are preserved and can be switched interactively in the TUI with `/model`.
 
 ## Transcription (Audio to Text)
 

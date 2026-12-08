@@ -1219,10 +1219,10 @@ fn print_json_event(event_type: &str, fields: &[(&str, &str)]) {
 }
 
 fn memory_paths() -> (PathBuf, PathBuf) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let alfred_config_dir = PathBuf::from(home).join(".config").join("alfred");
+    let alfred_dir =
+        alfred_tools::config::alfred_home_dir().unwrap_or_else(|_| PathBuf::from(".alfred"));
     (
-        alfred_config_dir.join("graph.db"),
+        alfred_dir.join("graph.db"),
         crate::history::sessions_dir(),
     )
 }

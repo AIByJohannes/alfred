@@ -38,4 +38,4 @@
 ## Configuration & Runtime Notes
 - Rust CLI inference expects `OPENROUTER_API_KEY` to be set.
 - Filesystem-agent execution expects a scriptable `alfred` binary to exist in `cli/`, `ALFRED_CLI_BIN`, or `PATH`.
-- Runtime session data is stored under `.alfred-runtime/`.
+- Local settings, sessions, memory, models, and runtime data are stored under `~/.alfred/` (overridable via `ALFRED_HOME`, with `ALFRED_RUNTIME_ROOT` defaulting to `~/.alfred/runtime`).

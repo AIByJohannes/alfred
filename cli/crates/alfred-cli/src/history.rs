@@ -8,10 +8,14 @@ use std::path::{Path, PathBuf};
 
 pub fn sessions_dir() -> PathBuf {
     if let Ok(root) = std::env::var("ALFRED_SESSIONS_ROOT") {
-        return PathBuf::from(root);
+        let trimmed = root.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
     }
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-        .join(".config/alfred/sessions")
+    alfred_tools::config::alfred_home_dir()
+        .unwrap_or_else(|_| PathBuf::from(".alfred"))
+        .join("sessions")
 }
 
 pub fn new_session_id(root: &Path) -> String {

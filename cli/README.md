@@ -78,7 +78,7 @@ Alfred CLI uses OpenRouter chat models with automatic fallback when a model fail
 *   **Default:** GLM 5.3 Flash (`z-ai/glm-5.3-flash`)
 *   **Alternatives / Fallbacks:** GPT-6 Luna (`openai/gpt-6-luna`), DeepSeek V4.1 Flash (`deepseek/deepseek-v4.1-flash`)
 
-Model precedence: explicit `--model` flag (or ACP `session.start.model`) → `OPENROUTER_MODEL` environment variable → `~/.config/alfred/config.toml` (`openrouter_model`) → `z-ai/glm-5.3-flash`. Use `/model` in the TUI to inspect or switch models, and `OPENROUTER_FALLBACK_MODELS` (or `openrouter_fallback_models` in `config.toml`) to customize or disable (`none`) failover.
+Model precedence: explicit `--model` flag (or ACP `session.start.model`) → `OPENROUTER_MODEL` environment variable → `~/.alfred/config.toml` (`openrouter_model`) → `z-ai/glm-5.3-flash`. Use `/model` in the TUI to inspect or switch models, and `OPENROUTER_FALLBACK_MODELS` (or `openrouter_fallback_models` in `config.toml`) to customize or disable (`none`) failover.
 
 ### Running Tests
 
