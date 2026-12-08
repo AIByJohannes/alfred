@@ -9,6 +9,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,6 +63,14 @@ def cancel_run(session_id: str | None) -> bool:
 
 def get_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
+
+
+def get_default_cwd() -> Path:
+    for env_var in ("TMPDIR", "TEMP", "TMP"):
+        configured = (os.getenv(env_var) or "").strip()
+        if configured:
+            return Path(configured).expanduser()
+    return Path(tempfile.gettempdir())
 
 
 def get_alfred_home() -> Path:
@@ -376,18 +385,19 @@ async def relay_subprocess(
     if prompt:
         append_message(session_dir, "user", prompt)
 
+    effective_cwd = (cwd or "").strip() or str(get_default_cwd())
     meta_payload = event(
         "meta",
         session_id=session_dir.name,
         command=shlex.join(command),
-        cwd=cwd or str(get_repo_root()),
+        cwd=effective_cwd,
         **(meta_extra or {}),
     )
     yield meta_payload
 
     process = await asyncio.create_subprocess_exec(
         *command,
-        cwd=cwd or str(get_repo_root()),
+        cwd=effective_cwd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=os.name == "posix",
@@ -528,9 +538,10 @@ async def relay_acp_subprocess(
                 image_ref=saved_images[0] if saved_images else None,
                 image_refs=saved_images or None,
             )
+        effective_cwd = (cwd or "").strip() or str(get_default_cwd())
         process = await asyncio.create_subprocess_exec(
             *command,
-            cwd=cwd or str(get_repo_root()),
+            cwd=effective_cwd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -556,7 +567,7 @@ async def relay_acp_subprocess(
             {
                 "type": "session.start",
                 "session_id": session_id,
-                "cwd": cwd or str(get_repo_root()),
+                "cwd": effective_cwd,
                 "workspace_id": request_payload.get("workspace_id", "general"),
             }
         )

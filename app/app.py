@@ -16,6 +16,7 @@ from models import FsAgentBackend
 from scripts.common import (
     answer_question,
     cancel_run,
+    get_default_cwd,
     get_runtime_root,
     get_sessions_root,
     is_run_active,
@@ -1788,7 +1789,7 @@ with gr.Blocks(
                     with gr.Row(elem_classes=["settings-grid-row"]):
                         cwd = gr.Textbox(
                             label="Working Directory (optional)",
-                            placeholder="/path/to/repo",
+                            placeholder=str(get_default_cwd()),
                             min_width=0,
                             elem_classes=["agent-settings-card", "settings-field"],
                         )

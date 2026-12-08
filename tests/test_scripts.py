@@ -15,7 +15,9 @@ from scripts.common import (
     format_sse_event,
     get_alfred_home,
     get_backend_sessions_root,
+    get_default_cwd,
     get_messages_path,
+    get_repo_root,
     get_runtime_root,
     parse_cli_event,
     relay_acp_subprocess,
@@ -48,6 +50,65 @@ def test_alfred_home_defaults_runtime_sessions_and_models(tmp_path, monkeypatch)
 
     monkeypatch.delenv("ALFRED_HOME", raising=False)
     assert get_alfred_home() == Path.home() / ".alfred"
+
+
+def test_default_cwd_uses_tmpdir_instead_of_repo_root(tmp_path, monkeypatch):
+    custom_tmp = tmp_path / "custom-tmp"
+    custom_tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(custom_tmp))
+
+    assert get_default_cwd() == custom_tmp
+    assert get_default_cwd() != get_repo_root()
+
+
+@pytest.mark.anyio
+async def test_relay_acp_subprocess_defaults_cwd_to_tmpdir(tmp_path, monkeypatch):
+    custom_tmp = tmp_path / "default-workspace"
+    custom_tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(custom_tmp))
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path / "runtime"))
+
+    session_id, session_dir = ensure_session("acp-default-cwd")
+    fake_server = tmp_path / "fake_acp_cwd.py"
+    fake_server.write_text(
+        """
+import json
+import os
+import sys
+
+for raw_line in sys.stdin:
+    message = json.loads(raw_line)
+    if message["type"] == "session.start":
+        print(json.dumps({
+            "type": "meta",
+            "session_id": message["session_id"],
+            "cwd": message["cwd"],
+            "process_cwd": os.getcwd(),
+            "backend": "fake",
+            "transport": "acp",
+            "version": "1",
+        }), flush=True)
+    elif message["type"] == "prompt.send":
+        print(json.dumps({"type": "done", "result": "completed"}), flush=True)
+    elif message["type"] == "session.close":
+        break
+""".lstrip(),
+        encoding="utf-8",
+    )
+
+    events = []
+    async for payload in relay_acp_subprocess(
+        [sys.executable, str(fake_server)],
+        session_dir=session_dir,
+        request_payload={"type": "fs-agent", "prompt": "hi", "session_id": session_id},
+        cwd=None,
+    ):
+        events.append(payload)
+
+    meta = events[0]
+    assert meta["type"] == "meta"
+    assert Path(meta["cwd"]).resolve() == custom_tmp.resolve()
+    assert Path(meta["process_cwd"]).resolve() == custom_tmp.resolve()
 
 
 def test_format_sse_event_uses_event_name():

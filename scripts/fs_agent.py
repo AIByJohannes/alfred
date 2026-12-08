@@ -13,6 +13,7 @@ from scripts.common import (
     build_arg_parser,
     ensure_session,
     event,
+    get_default_cwd,
     print_event,
     relay_acp_subprocess,
     select_fs_agent_backend,
@@ -39,11 +40,12 @@ async def stream_filesystem_agent(
         yield event("error", session_id=session_id, message=message)
         return
 
+    effective_cwd = (cwd or "").strip() or str(get_default_cwd())
     command = build_alfred_acp_command(cwd=cwd, binary_override=binary)
     request_payload: dict[str, object] = {
         "type": "fs-agent",
         "prompt": prompt,
-        "cwd": cwd,
+        "cwd": effective_cwd,
         "session_id": session_id,
         "backend": selected_backend,
         "transport": "acp",
@@ -57,7 +59,7 @@ async def stream_filesystem_agent(
             command,
             session_dir=session_dir,
             request_payload=request_payload,
-            cwd=cwd,
+            cwd=effective_cwd,
         )
     ) as stream:
         async for payload in stream:
