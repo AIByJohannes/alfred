@@ -1839,3 +1839,78 @@ def test_session_timestamp_parses_rfc3339_and_sorts_mixed_sessions(tmp_path, mon
 
     sessions = get_sessions("general")
     assert [s["id"] for s in sessions] == ["tui-newer", "20261205T100000Z-older"]
+
+
+async def test_streaming_avoids_progress_flash_duplicate_sync_and_per_token_churn(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    import gradio as gr
+
+    from app.app import _handle_send_stream, demo
+
+    submit_fn = next(
+        fn
+        for fn in demo.fns.values()
+        if fn.fn and getattr(fn.fn, "__name__", "") == "_handle_send_stream"
+    )
+    assert submit_fn.show_progress == "hidden"
+
+    by_elem_id = {comp.get("props", {}).get("elem_id"): comp for comp in demo.config["components"]}
+    chatbot_id = by_elem_id["chatbot"]["id"]
+    messages_state_id = submit_fn.outputs[0]._id
+    duplicate_sync = [
+        dep
+        for dep in demo.config["dependencies"]
+        if dep["inputs"] == [messages_state_id]
+        and dep["outputs"] == [chatbot_id]
+        and any(t[0] == messages_state_id and t[1] == "change" for t in dep["targets"])
+    ]
+    assert duplicate_sync == []
+
+    history_calls = 0
+
+    def counting_history(*args, **kwargs):
+        nonlocal history_calls
+        history_calls += 1
+        return [], None
+
+    monkeypatch.setattr("app.app._build_history_choices", counting_history)
+
+    async def fake_stream(prompt, **kwargs):
+        yield {"type": "meta", "session_id": "s-smooth", "backend": "alfred-cli"}
+        for idx in range(20):
+            yield {"type": "delta", "content": f"tok{idx} "}
+        yield {"type": "done", "result": "completed"}
+
+    monkeypatch.setattr("app.app.stream_filesystem_agent", fake_stream)
+
+    outputs = [
+        item
+        async for item in _handle_send_stream(
+            {"text": "Stream smoothly", "files": []},
+            [],
+            None,
+            None,
+            "auto",
+            [],
+            None,
+            None,
+            "general",
+        )
+    ]
+
+    # Yield 0: initial user message; 1: meta; 2: first delta (coalesces rapid burst); -1: done
+    assert len(outputs) < 10
+    delta_yield = outputs[2]
+    skip = gr.skip()
+    assert delta_yield[0] == skip  # messages state skipped during delta
+    assert delta_yield[1][-1]["content"].startswith("tok0 ")
+    assert all(delta_yield[idx] == skip for idx in range(2, len(delta_yield)))
+    # History should only refresh on initial submit, meta, and done (never per token).
+    assert history_calls == 3
+
+    expected_text = "".join(f"tok{idx} " for idx in range(20))
+    assert outputs[-1][3] == "done"
+    assert outputs[-1][0][-1]["content"] == expected_text
+    assert outputs[-1][1][-1]["content"] == expected_text

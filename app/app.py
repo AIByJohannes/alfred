@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -991,8 +992,8 @@ def _mark_last_assistant(messages: list[dict], status: str, start: int = 0) -> N
 
 def _append_assistant_delta(messages: list[dict], text: str) -> list[dict]:
     if messages and messages[-1].get("role") == "assistant" and messages[-1].get("kind") != "tool":
-        messages[-1]["content"] = str(messages[-1].get("content", "")) + text
-        return messages
+        updated = {**messages[-1], "content": str(messages[-1].get("content", "")) + text}
+        return [*messages[:-1], updated]
     return messages + [{"role": "assistant", "content": text, "status": "running"}]
 
 
@@ -1162,6 +1163,27 @@ async def _handle_voice_prompt_change(
         yield item
 
 
+_STREAM_FLUSH_INTERVAL = 0.045
+
+
+def _delta_stream_update(msgs: list[dict]) -> tuple[Any, ...]:
+    """Update only the Chatbot component during token deltas to avoid UI churn and flashing."""
+    skip = gr.skip()
+    return (
+        skip,
+        msgs,
+        skip,
+        skip,
+        skip,
+        skip,
+        skip,
+        skip,
+        skip,
+        skip,
+        skip,
+    )
+
+
 async def _handle_send_stream(
     prompt_text: Any,
     current_msgs: list[dict],
@@ -1284,114 +1306,112 @@ async def _handle_send_stream(
     new_arts = list(current_artifacts)
     new_sid = current_sid
     res_b = current_res
+    last_delta_flush: float | None = None
 
     try:
         async for event in gen:
             et = event.get("type", "")
+            if et == "delta":
+                text = read_text(event)
+                if text:
+                    new_msgs = _append_assistant_delta(new_msgs, text)
+                    now = time.monotonic()
+                    if (
+                        last_delta_flush is None
+                        or (now - last_delta_flush) >= _STREAM_FLUSH_INTERVAL
+                    ):
+                        last_delta_flush = now
+                        yield _delta_stream_update(new_msgs)
+                continue
+
+            last_delta_flush = None
             if et == "meta":
                 new_sid = str(event.get("session_id") or new_sid)
                 res_b = str(event.get("backend") or res_b)
                 if new_sid:
                     _add_session_to_workspace(workspace_id, new_sid)
                 choices, val = _build_history_choices(new_sid, workspace_id)
+                skip = gr.skip()
                 yield (
                     new_msgs,
                     new_msgs,
-                    new_arts,
-                    "running",
-                    "Alfred is processing your query...",
+                    skip,
+                    skip,
+                    skip,
                     new_sid,
                     res_b,
-                    None,
-                    None,
-                    gr.update(),
+                    skip,
+                    skip,
+                    skip,
                     gr.update(choices=choices, value=val),
                 )
             elif et in {"question", "question_error"}:
-                choices, val = _build_history_choices(new_sid, workspace_id)
+                skip = gr.skip()
                 yield (
                     new_msgs,
                     new_msgs,
-                    new_arts,
+                    skip,
                     "waiting",
                     event.get("message") or "Alfred needs your answer.",
-                    new_sid,
-                    res_b,
-                    None,
-                    None,
-                    gr.update(),
-                    gr.update(choices=choices, value=val),
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
                 )
-            elif et == "delta":
-                text = read_text(event)
-                if text:
-                    new_msgs = _append_assistant_delta(new_msgs, text)
-                    choices, val = _build_history_choices(new_sid, workspace_id)
-                    yield (
-                        new_msgs,
-                        new_msgs,
-                        new_arts,
-                        "running",
-                        "Alfred is processing your query...",
-                        new_sid,
-                        res_b,
-                        None,
-                        None,
-                        gr.update(),
-                        gr.update(choices=choices, value=val),
-                    )
             elif et == "tool_request":
                 new_msgs = new_msgs + [_tool_event_message(event, "request")]
-                choices, val = _build_history_choices(new_sid, workspace_id)
+                skip = gr.skip()
                 yield (
                     new_msgs,
                     new_msgs,
-                    new_arts,
+                    skip,
                     "running",
                     f"Running {event.get('name', 'tool')}...",
-                    new_sid,
-                    res_b,
-                    None,
-                    None,
-                    gr.update(),
-                    gr.update(choices=choices, value=val),
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
                 )
             elif et == "tool_result":
                 new_msgs = new_msgs + [_tool_event_message(event, "result")]
                 is_error = str(event.get("is_error", "false")).lower() == "true"
-                choices, val = _build_history_choices(new_sid, workspace_id)
+                skip = gr.skip()
                 yield (
                     new_msgs,
                     new_msgs,
-                    new_arts,
+                    skip,
                     "running",
                     (
                         f"{event.get('name', 'tool')} failed; Alfred is continuing..."
                         if is_error
                         else "Alfred is processing your query..."
                     ),
-                    new_sid,
-                    res_b,
-                    None,
-                    None,
-                    gr.update(),
-                    gr.update(choices=choices, value=val),
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
                 )
             elif et == "artifact":
                 new_arts = new_arts + [event]
-                choices, val = _build_history_choices(new_sid, workspace_id)
+                skip = gr.skip()
                 yield (
                     new_msgs,
                     new_msgs,
                     new_arts,
-                    "running",
-                    "Alfred is processing your query...",
-                    new_sid,
-                    res_b,
-                    None,
-                    None,
-                    gr.update(),
-                    gr.update(choices=choices, value=val),
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
+                    skip,
                 )
             elif et == "done":
                 outcome = str(event.get("result", ""))
@@ -2032,6 +2052,7 @@ with gr.Blocks(
             clarification_custom,
             clarification_id,
         ],
+        show_progress="hidden",
         api_visibility="private",
     )
     clarification_submit.click(
@@ -2217,6 +2238,7 @@ with gr.Blocks(
         inputs=[session_id],
         outputs=[status, status_detail],
         queue=False,
+        show_progress="hidden",
         api_visibility="private",
     )
 
@@ -2259,6 +2281,7 @@ with gr.Blocks(
         _handle_send_stream,
         inputs=_send_inputs,
         outputs=_send_outputs,
+        show_progress="hidden",
         api_visibility="private",
     )
 
@@ -2312,15 +2335,6 @@ with gr.Blocks(
             show_progress="hidden",
             api_visibility="private",
         )
-
-    # Keep chatbot in sync with messages state
-    messages.change(
-        lambda m: m,
-        inputs=[messages],
-        outputs=[chatbot],
-        show_progress="hidden",
-        api_visibility="private",
-    )
 
     # Keep the visible status banner in sync with run state
     status.change(
