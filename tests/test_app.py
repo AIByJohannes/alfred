@@ -1005,7 +1005,7 @@ def test_starting_screen_uses_native_gradio_components_and_chatgpt_layout(tmp_pa
 
     by_elem_id = {comp.get("props", {}).get("elem_id"): comp for comp in demo.config["components"]}
     chatbot_props = by_elem_id["chatbot"]["props"]
-    assert chatbot_props["placeholder"] == "## Ready when you are."
+    assert chatbot_props["placeholder"] == "## Hello! I'm A.L.F.R.E.D."
     assert chatbot_props["container"] is False
 
     prompt_props = by_elem_id["input-container"]["props"]
@@ -1020,7 +1020,12 @@ def test_starting_screen_uses_native_gradio_components_and_chatgpt_layout(tmp_pa
     assert history_comp["props"]["container"] is False
 
     css = Path("app/style.css").read_text(encoding="utf-8")
+    assert ".chat-center-wrapper::before" in css
     assert ".chat-center-wrapper:has(#chatbot .placeholder-content)" in css
+    assert ".chat-center-wrapper:has(#chatbot .placeholder-content)::before" in css
+    assert "@keyframes alfred-orb-breathe" in css
+    assert "--orb-cyan: #56b6c2;" in css
+    assert "--orb-blue: #61afef;" in css
     assert "#input-container .input-wrapper" in css
     assert "#chat-view .header-row" in css
 

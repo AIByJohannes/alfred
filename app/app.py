@@ -1728,7 +1728,7 @@ with gr.Blocks(
                 )
 
             with gr.Column(elem_classes=["chat-center-wrapper"]):
-                placeholder = "## Ready when you are."
+                placeholder = "## Hello! I'm A.L.F.R.E.D."
                 chatbot = gr.Chatbot(
                     placeholder=placeholder,
                     elem_id="chatbot",

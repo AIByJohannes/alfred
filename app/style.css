@@ -11,6 +11,8 @@
   --text: #d7dae0;
   --text-muted: #7f848e;
   --accent: #61afef;
+  --orb-cyan: #56b6c2;
+  --orb-blue: #61afef;
   --success: #98c379;
   --danger: #e06c75;
   --sidebar-bg: #21252b;
@@ -954,6 +956,8 @@ div.column:has(> #main-chat) {
 }
 
 .chat-center-wrapper {
+  position: relative !important;
+  isolation: isolate !important;
   flex: 1 1 auto !important;
   min-height: 0 !important;
   display: flex !important;
@@ -966,11 +970,72 @@ div.column:has(> #main-chat) {
   overflow: hidden !important;
 }
 
-/* ChatGPT-style centered starting screen whenever the native gr.Chatbot is empty. */
+.chat-center-wrapper > * {
+  position: relative !important;
+  z-index: 1 !important;
+}
+
+/* Alfred Android ambient orb (ic_blue_orb.xml): dimmed top backdrop during active chats,
+   expanding to a centered breathing orb behind the greeting when the chat is empty. */
+.chat-center-wrapper::before {
+  content: "" !important;
+  position: absolute !important;
+  left: 50% !important;
+  top: clamp(96px, 15%, 160px) !important;
+  width: 300px !important;
+  height: 300px !important;
+  border-radius: 50% !important;
+  background: radial-gradient(
+    circle closest-side,
+    var(--orb-cyan) 0%,
+    var(--orb-blue) 50%,
+    rgba(97, 175, 239, 0) 100%
+  ) !important;
+  opacity: 0.2 !important;
+  transform: translate(-50%, -50%) scale(0.6) !important;
+  pointer-events: none !important;
+  user-select: none !important;
+  z-index: 0 !important;
+  transition:
+    top 0.9s cubic-bezier(0.4, 0, 0.2, 1),
+    transform 0.9s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.9s cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+
+@keyframes alfred-orb-breathe {
+  from {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.3;
+  }
+  to {
+    transform: translate(-50%, -50%) scale(1.2);
+    opacity: 0.5;
+  }
+}
+
+@keyframes alfred-greeting-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Centered Android-parity starting screen whenever the native gr.Chatbot is empty. */
 .chat-center-wrapper:has(#chatbot .placeholder-content) {
   justify-content: center !important;
-  padding-bottom: 12vh !important;
+  padding-bottom: 10vh !important;
   gap: 0 !important;
+}
+
+.chat-center-wrapper:has(#chatbot .placeholder-content)::before {
+  top: calc(50% - 5vh - 31px) !important;
+  opacity: 0.35 !important;
+  transform: translate(-50%, -50%) scale(1) !important;
+  animation: alfred-orb-breathe 3s ease-in-out infinite alternate !important;
 }
 
 .chat-center-wrapper:has(#chatbot .placeholder-content) #chatbot {
@@ -1015,19 +1080,26 @@ div.column:has(> #main-chat) {
 }
 
 #chatbot .placeholder-content {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  min-height: 300px !important;
   text-align: center !important;
   max-width: 640px !important;
   margin: 0 auto !important;
-  padding: 0 1rem 1.5rem !important;
+  padding: 1.5rem 1rem !important;
 }
 
 #chatbot .placeholder-content h2 {
-  font-size: 1.75rem !important;
-  font-weight: 500 !important;
-  letter-spacing: -0.02em !important;
-  color: #e6eaf2 !important;
+  font-size: 1.35rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.01em !important;
+  color: rgba(255, 255, 255, 0.85) !important;
+  text-shadow: 0 1px 14px rgba(24, 28, 36, 0.45) !important;
   margin: 0 !important;
-  line-height: 1.25 !important;
+  line-height: 1.3 !important;
+  animation: alfred-greeting-fade 0.45s ease-out both !important;
 }
 
 #chatbot .placeholder-content h3 {
@@ -1325,12 +1397,22 @@ div.column:has(> #main-chat) {
     min-width: 0 !important;
   }
 
+  .chat-center-wrapper::before {
+    width: 240px !important;
+    height: 240px !important;
+  }
+
+  .chat-center-wrapper:has(#chatbot .placeholder-content)::before {
+    top: calc(50% - 5vh - 33px) !important;
+  }
+
   #chatbot .placeholder-content {
-    padding: 0 0.5rem 1.2rem !important;
+    min-height: 240px !important;
+    padding: 1.25rem 0.75rem !important;
   }
 
   #chatbot .placeholder-content h2 {
-    font-size: 1.45rem !important;
+    font-size: 1.15rem !important;
   }
 
   #chatbot .placeholder-content h3 {
@@ -1347,9 +1429,15 @@ div.column:has(> #main-chat) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .chat-center-wrapper:has(#chatbot .placeholder-content)::before {
+    animation: none !important;
   }
 }
