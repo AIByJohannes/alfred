@@ -281,10 +281,8 @@ def _build_history_choices(
     sessions = get_sessions(workspace_id)
     choices: list[tuple[str, str]] = []
     for s in sessions:
-        lbl = s["prompt"][:40] or "Empty session"
-        if len(s["prompt"]) > 40:
-            lbl += "..."
-        lbl += f"\n{_format_session_timestamp(s['timestamp'])}"
+        raw_prompt = " ".join(str(s.get("prompt") or "").split())
+        lbl = _short(raw_prompt, 36) if raw_prompt else "Empty session"
         choices.append((lbl, s["id"]))
     value = sid if any(c[1] == sid for c in choices) else None
     return choices, value
@@ -1710,12 +1708,21 @@ with gr.Blocks(
     active_view = gr.State("chat")
 
     with gr.Sidebar(width=280, position="left", open=False, elem_id="sidebar"):
-        gr.Markdown("## A.L.F.R.E.D.", elem_id="brand")
+        gr.Markdown("## Alfred", elem_id="brand")
         new_session_btn = gr.Button(
-            "+ New chat",
-            variant="primary",
+            "New chat",
+            variant="secondary",
             elem_id="new_session_btn",
             elem_classes=["w-100"],
+        )
+        gr.Markdown("### Recents", elem_classes=["sidebar-section-title"])
+        history_radio = gr.Radio(
+            label="Session history",
+            show_label=False,
+            container=False,
+            choices=[],
+            interactive=True,
+            elem_classes=["history-radio"],
         )
         workspace_selector = gr.Dropdown(
             choices=_workspace_choices(),
@@ -1723,14 +1730,6 @@ with gr.Blocks(
             label="Workspace",
             elem_id="workspace-selector",
             elem_classes=["agent-settings-card"],
-        )
-        gr.Markdown("### History", elem_classes=["sidebar-section-title"])
-        history_radio = gr.Radio(
-            label="Session history",
-            show_label=False,
-            choices=[],
-            interactive=True,
-            elem_classes=["history-radio"],
         )
         artifacts_html = gr.HTML(elem_classes=["artifacts-panel"])
         settings_nav_btn = gr.Button(
@@ -1761,11 +1760,7 @@ with gr.Blocks(
                 )
 
             with gr.Column(elem_classes=["chat-center-wrapper"]):
-                placeholder = (
-                    "### Alfred\n\n"
-                    "*Algorithmic Life-form Feigning Real Emotional Depth.*\n\n"
-                    "Ask a question, attach an image, or tap the mic below."
-                )
+                placeholder = "## Ready when you are."
                 chatbot = gr.Chatbot(
                     placeholder=placeholder,
                     elem_id="chatbot",
@@ -1796,13 +1791,14 @@ with gr.Blocks(
                         clarification_cancel = gr.Button("Cancel question", size="sm", min_width=0)
 
                 prompt = gr.MultimodalTextbox(
-                    placeholder="Message Alfred...",
+                    placeholder="Ask Alfred",
                     file_types=["image", "audio"],
                     file_count="multiple",
                     sources=["upload", "microphone"],
                     lines=1,
                     max_lines=7,
                     show_label=False,
+                    container=False,
                     autofocus=True,
                     elem_id="input-container",
                     submit_btn=True,

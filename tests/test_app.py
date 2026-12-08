@@ -916,6 +916,43 @@ def test_workspace_selector_matches_sidebar_accordion_styling():
     assert "#workspace-selector .options" in css
 
 
+def test_starting_screen_uses_native_gradio_components_and_chatgpt_layout(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.app import _build_history_choices, demo
+
+    _write_session(tmp_path, "20261208T100000Z-start", "Summarize RAG papers\nwith bullets")
+    monkeypatch.setattr("app.app.session_command", lambda *args: [])
+    monkeypatch.setattr(
+        "app.app.workspace_command",
+        lambda *args: {"general": {"name": "General", "sessions": []}},
+    )
+
+    choices, _ = _build_history_choices(None, "general")
+    assert choices == [("Summarize RAG papers with bullets", "20261208T100000Z-start")]
+    assert "\n" not in choices[0][0]
+
+    by_elem_id = {comp.get("props", {}).get("elem_id"): comp for comp in demo.config["components"]}
+    chatbot_props = by_elem_id["chatbot"]["props"]
+    assert chatbot_props["placeholder"] == "## Ready when you are."
+    assert chatbot_props["container"] is False
+
+    prompt_props = by_elem_id["input-container"]["props"]
+    assert prompt_props["placeholder"] == "Ask Alfred"
+    assert prompt_props["container"] is False
+
+    history_comp = next(
+        comp
+        for comp in demo.config["components"]
+        if "history-radio" in (comp.get("props", {}).get("elem_classes") or [])
+    )
+    assert history_comp["props"]["container"] is False
+
+    css = Path("app/style.css").read_text(encoding="utf-8")
+    assert ".chat-center-wrapper:has(#chatbot .placeholder-content)" in css
+    assert "#input-container .input-wrapper" in css
+    assert "#chat-view .header-row" in css
+
+
 def test_launch_config_supports_tls_and_validates_pairs(tmp_path, monkeypatch):
     import pytest
 
