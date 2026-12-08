@@ -1792,43 +1792,57 @@ with gr.Blocks(
                         cwd = gr.Textbox(
                             label="Working Directory (optional)",
                             placeholder="/path/to/repo",
-                            elem_classes=["agent-settings-card"],
+                            min_width=0,
+                            elem_classes=["agent-settings-card", "settings-field"],
                         )
                         fs_backend = gr.Dropdown(
                             choices=["auto", "alfred-cli"],
                             value="auto",
                             label="Agent Backend",
-                            elem_classes=["agent-settings-card"],
+                            min_width=0,
+                            elem_classes=["agent-settings-card", "settings-field"],
                         )
 
                 with gr.Column(elem_classes=["settings-section"]):
                     gr.Markdown("### Workspaces", elem_classes=["settings-section-heading"])
-                    with gr.Row(elem_classes=["workspace-create-row"]):
+                    with gr.Row(elem_classes=["settings-input-action-row", "workspace-create-row"]):
                         workspace_name = gr.Textbox(
-                            placeholder="New workspace",
-                            show_label=False,
-                            container=False,
+                            label="New workspace",
+                            placeholder="Enter workspace name",
                             min_width=0,
-                            elem_classes=["workspace-name-input"],
+                            elem_classes=["workspace-name-input", "settings-field"],
                         )
                         create_workspace_btn = gr.Button(
-                            "+",
+                            "Create",
                             size="sm",
                             scale=0,
                             elem_id="create_workspace_btn",
-                            min_width=36,
+                            min_width=0,
+                            elem_classes=["settings-btn", "settings-inline-btn-sm"],
                         )
-                    workspace_title = gr.Textbox(
-                        label="Workspace name",
-                        placeholder="Rename selected workspace",
-                    )
-                    with gr.Row(elem_classes=["inline-action-row"]):
-                        rename_workspace_btn = gr.Button("Rename", size="sm", min_width=0)
+                    with gr.Row(elem_classes=["settings-input-action-row"]):
+                        workspace_title = gr.Textbox(
+                            label="Workspace name",
+                            placeholder="Rename selected workspace",
+                            min_width=0,
+                            elem_classes=["settings-field"],
+                        )
+                        rename_workspace_btn = gr.Button(
+                            "Rename",
+                            size="sm",
+                            scale=0,
+                            min_width=0,
+                            elem_classes=["settings-btn", "settings-inline-btn-sm"],
+                        )
+                    with gr.Row(
+                        elem_classes=["settings-action-row", "settings-action-row-divider"]
+                    ):
                         delete_workspace_btn = gr.Button(
                             "Delete empty",
                             size="sm",
+                            scale=0,
                             min_width=0,
-                            elem_classes=["btn-secondary-custom"],
+                            elem_classes=["settings-btn", "settings-btn-danger"],
                         )
 
                 with gr.Column(elem_classes=["settings-section"]):
@@ -1836,48 +1850,76 @@ with gr.Blocks(
                         "### Current conversation",
                         elem_classes=["settings-section-heading"],
                     )
-                    conversation_title = gr.Textbox(
-                        label="Conversation title",
-                        placeholder="Rename active conversation",
-                    )
-                    with gr.Row(elem_classes=["inline-action-row"]):
-                        rename_chat_btn = gr.Button("Rename conversation", size="sm", min_width=0)
-                        delete_chat_btn = gr.Button(
-                            "Delete conversation",
-                            size="sm",
+                    with gr.Row(elem_classes=["settings-input-action-row"]):
+                        conversation_title = gr.Textbox(
+                            label="Conversation title",
+                            placeholder="Rename active conversation",
                             min_width=0,
-                            elem_classes=["btn-secondary-custom"],
+                            elem_classes=["settings-field"],
                         )
-                        clear_btn = gr.Button(
-                            "Reset transcript",
+                        rename_chat_btn = gr.Button(
+                            "Rename conversation",
                             size="sm",
+                            scale=0,
                             min_width=0,
-                            elem_classes=["btn-secondary-custom"],
+                            elem_classes=["settings-btn", "settings-inline-btn-md"],
                         )
-                    with gr.Row(elem_classes=["inline-action-row"]):
+                    with gr.Row(elem_classes=["settings-input-action-row"]):
                         deleted_chats_dropdown = gr.Dropdown(
                             label="Deleted conversations",
                             choices=[],
                             value=None,
                             interactive=True,
-                            elem_classes=["agent-settings-card"],
+                            min_width=0,
+                            elem_classes=["agent-settings-card", "settings-field"],
                         )
                         restore_chat_btn = gr.Button(
                             "Restore conversation",
                             size="sm",
+                            scale=0,
                             min_width=0,
-                            elem_classes=["btn-secondary-custom"],
+                            elem_classes=["settings-btn", "settings-inline-btn-md"],
+                        )
+                    with gr.Row(
+                        elem_classes=["settings-action-row", "settings-action-row-divider"]
+                    ):
+                        delete_chat_btn = gr.Button(
+                            "Delete conversation",
+                            size="sm",
+                            scale=0,
+                            min_width=0,
+                            elem_classes=["settings-btn", "settings-btn-danger"],
+                        )
+                        clear_btn = gr.Button(
+                            "Reset transcript",
+                            size="sm",
+                            scale=0,
+                            min_width=0,
+                            elem_classes=["settings-btn", "settings-btn-danger"],
                         )
 
                 with gr.Column(elem_classes=["settings-section"]):
                     gr.Markdown("### Full tool trace", elem_classes=["settings-section-heading"])
-                    with gr.Row(elem_classes=["inline-action-row"]):
-                        inspect_trace_btn = gr.Button("Refresh", size="sm", min_width=0)
-                        trace_download = gr.DownloadButton("Download", size="sm", min_width=0)
+                    with gr.Row(elem_classes=["settings-action-row"]):
+                        inspect_trace_btn = gr.Button(
+                            "Refresh",
+                            size="sm",
+                            scale=0,
+                            min_width=0,
+                            elem_classes=["settings-btn", "settings-inline-btn-sm"],
+                        )
+                        trace_download = gr.DownloadButton(
+                            "Download",
+                            size="sm",
+                            scale=0,
+                            min_width=0,
+                            elem_classes=["settings-btn", "settings-inline-btn-sm"],
+                        )
                     trace_code = gr.Code(
                         language="json",
                         label="Exact recorded payloads",
                         interactive=False,
+                        elem_classes=["settings-code-block"],
                     )
 
     def _refresh_deleted(workspace_id):

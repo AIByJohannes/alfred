@@ -902,6 +902,84 @@ def test_settings_nav_button_and_dedicated_page_view():
     assert nav_upd["elem_classes"] == ["settings-nav-btn"]
 
 
+def test_settings_controls_share_uniform_button_and_field_classes():
+    from app.app import demo
+
+    css = Path("app/style.css").read_text(encoding="utf-8")
+    for selector in (
+        ".settings-input-action-row",
+        ".settings-action-row",
+        ".settings-action-row-divider",
+        ".settings-section .settings-field .wrap-inner",
+        ".settings-section button.settings-btn",
+        ".settings-section button.settings-btn-danger",
+    ):
+        assert selector in css
+
+    components_by_id = {comp["id"]: comp for comp in demo.config["components"]}
+    settings_view = next(
+        comp
+        for comp in demo.config["components"]
+        if comp.get("props", {}).get("elem_id") == "settings-view"
+    )
+
+    def walk_layout(node: dict) -> list[int]:
+        ids: list[int] = [int(node["id"])]
+        for child in node.get("children", []):
+            ids.extend(walk_layout(child))
+        return ids
+
+    def find_layout_node(node: dict, target_id: int) -> dict | None:
+        if node["id"] == target_id:
+            return node
+        for child in node.get("children", []):
+            found = find_layout_node(child, target_id)
+            if found is not None:
+                return found
+        return None
+
+    settings_node = find_layout_node(demo.config["layout"], settings_view["id"])
+    assert settings_node is not None
+    settings_ids = set(walk_layout(settings_node))
+
+    settings_buttons = {
+        (comp.get("props", {}).get("value") or comp.get("props", {}).get("label")): set(
+            comp.get("props", {}).get("elem_classes") or []
+        )
+        for cid, comp in components_by_id.items()
+        if cid in settings_ids
+        and comp["type"] in {"button", "downloadbutton"}
+        and comp.get("props", {}).get("elem_id") != "settings-back-btn"
+    }
+    assert set(settings_buttons) == {
+        "Create",
+        "Rename",
+        "Delete empty",
+        "Rename conversation",
+        "Restore conversation",
+        "Delete conversation",
+        "Reset transcript",
+        "Refresh",
+        "Download",
+    }
+    for label, classes in settings_buttons.items():
+        assert "settings-btn" in classes, f"{label} missing settings-btn"
+        assert "btn-secondary-custom" not in classes, f"{label} should use unified settings-btn"
+
+    for destructive_label in ("Delete empty", "Delete conversation", "Reset transcript"):
+        assert "settings-btn-danger" in settings_buttons[destructive_label]
+
+    settings_fields = [
+        comp
+        for cid, comp in components_by_id.items()
+        if cid in settings_ids and comp["type"] in {"textbox", "dropdown"}
+    ]
+    assert len(settings_fields) == 6
+    for comp in settings_fields:
+        classes = set(comp.get("props", {}).get("elem_classes") or [])
+        assert "settings-field" in classes
+
+
 def test_workspace_selector_matches_sidebar_accordion_styling():
     css = Path("app/style.css").read_text(encoding="utf-8")
     assert "#workspace-selector .wrap-inner" in css
