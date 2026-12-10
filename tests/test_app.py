@@ -361,7 +361,7 @@ def test_voice_uses_inline_composer_without_legacy_fallback_accordion():
     by_elem_id = {comp.get("props", {}).get("elem_id"): comp for comp in demo.config["components"]}
     prompt_props = by_elem_id["input-container"]["props"]
     assert "microphone" in prompt_props["sources"]
-    assert "audio" in prompt_props["file_types"]
+    assert prompt_props.get("file_types") is None
     assert not any(
         comp.get("props", {}).get("label") == "Voice upload & fallback"
         for comp in demo.config["components"]
@@ -1914,3 +1914,96 @@ async def test_streaming_avoids_progress_flash_duplicate_sync_and_per_token_chur
     assert outputs[-1][3] == "done"
     assert outputs[-1][0][-1]["content"] == expected_text
     assert outputs[-1][1][-1]["content"] == expected_text
+
+
+async def test_send_stages_text_and_generic_files_into_workspace(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    from app.app import _handle_send_stream
+
+    workspace_cwd = tmp_path / "workspace"
+    workspace_cwd.mkdir()
+
+    upload_dir = tmp_path / "gradio-uploads"
+    upload_dir.mkdir()
+    pasted_txt = upload_dir / "pasted.txt"
+    pasted_body = "Long pasted text block\n" * 60
+    pasted_txt.write_text(pasted_body, encoding="utf-8")
+
+    png_file = upload_dir / "diagram.png"
+    png_file.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    captured: list[dict] = []
+
+    async def fake_stream(prompt, **kwargs):
+        captured.append({"prompt": prompt, **kwargs})
+        yield {"type": "meta", "session_id": "s-text-upload", "backend": "alfred-cli"}
+        yield {"type": "done", "result": "completed"}
+
+    monkeypatch.setattr("app.app.stream_filesystem_agent", fake_stream)
+
+    # 1. File-only submit (e.g. >1000-char paste converted to text/plain file with empty textbox)
+    outputs = [
+        item
+        async for item in _handle_send_stream(
+            {
+                "text": "",
+                "files": [
+                    {
+                        "path": str(pasted_txt),
+                        "orig_name": "../../pasted.txt",
+                        "mime_type": "text/plain",
+                    }
+                ],
+            },
+            [],
+            None,
+            str(workspace_cwd),
+            "auto",
+            [],
+            None,
+            None,
+            "general",
+        )
+    ]
+
+    assert outputs[-1][3] == "done"
+    assert len(captured) == 1
+    assert captured[0]["images"] is None
+    assert "text/plain" in captured[0]["prompt"]
+    staged_matches = list((workspace_cwd / "alfred-attachments").rglob("pasted.txt"))
+    assert len(staged_matches) == 1
+    staged_path = staged_matches[0]
+    assert staged_path.read_text(encoding="utf-8") == pasted_body
+    assert str(staged_path) in captured[0]["prompt"]
+    assert "pasted.txt" in outputs[-1][0][0]["content"]
+
+    # 2. Mixed image + text file routes image via ACP images and stages text file into workspace
+    outputs2 = [
+        item
+        async for item in _handle_send_stream(
+            {
+                "text": "Compare these",
+                "files": [
+                    str(png_file),
+                    {"path": str(pasted_txt), "orig_name": "notes.txt", "mime_type": "text/plain"},
+                ],
+            },
+            [],
+            None,
+            str(workspace_cwd),
+            "auto",
+            [],
+            None,
+            None,
+            "general",
+        )
+    ]
+
+    assert outputs2[-1][3] == "done"
+    assert len(captured) == 2
+    assert len(captured[1]["images"]) == 1
+    assert captured[1]["images"][0]["media_type"] == "image/png"
+    staged_notes = list((workspace_cwd / "alfred-attachments").rglob("notes.txt"))
+    assert len(staged_notes) == 1
+    assert str(staged_notes[0]) in captured[1]["prompt"]
+    assert "Compare these" in captured[1]["prompt"]

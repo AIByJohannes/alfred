@@ -2,8 +2,10 @@ import asyncio
 import base64
 import html
 import json
+import mimetypes
 import os
 import re
+import shutil
 import sys
 import time
 from datetime import UTC, datetime
@@ -913,6 +915,70 @@ _IMAGE_MIME_TYPES = {
 }
 
 
+def _is_image_attachment(entry: Any) -> bool:
+    if isinstance(entry, dict):
+        mime = str(entry.get("mime_type") or "").lower()
+        if mime.startswith("image/"):
+            return True
+    path = _attachment_path(entry)
+    return path is not None and path.suffix.lower() in _IMAGE_MIME_TYPES
+
+
+def _attachment_display_name(entry: Any, fallback: str = "attachment") -> str:
+    raw_name: Any = None
+    if isinstance(entry, dict):
+        raw_name = entry.get("orig_name") or entry.get("name")
+    path = _attachment_path(entry)
+    candidate = str(raw_name or (path.name if path is not None else "") or fallback)
+    cleaned = Path(candidate).name.strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", cleaned).strip("._")
+    return cleaned or fallback
+
+
+def _attachment_mime_type(entry: Any, path: Path) -> str:
+    if isinstance(entry, dict):
+        mime = str(entry.get("mime_type") or "").strip().lower()
+        if mime:
+            return mime
+    guessed, _ = mimetypes.guess_type(path.name)
+    return guessed or "application/octet-stream"
+
+
+def _stage_workspace_file(entry: Any, workspace_cwd: Path, batch_id: str) -> dict[str, Any] | None:
+    """Copy a non-image/non-audio attachment into the agent's workspace attachments dir."""
+    source = _attachment_path(entry)
+    if source is None or not source.is_file():
+        return None
+    name = _attachment_display_name(entry, fallback=source.name or "attachment.txt")
+    mime_type = _attachment_mime_type(entry, source)
+    attachments_root = workspace_cwd / "alfred-attachments"
+    batch_dir = attachments_root / batch_id
+    try:
+        attachments_root.mkdir(parents=True, exist_ok=True)
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            os.chmod(batch_dir, 0o700)
+        dest = batch_dir / name
+        counter = 1
+        stem = dest.stem
+        suffix = dest.suffix
+        while dest.exists():
+            dest = batch_dir / f"{stem}_{counter}{suffix}"
+            counter += 1
+        shutil.copy2(source, dest)
+        if os.name == "posix":
+            os.chmod(dest, 0o600)
+        size = dest.stat().st_size
+    except OSError:
+        return None
+    return {
+        "name": name,
+        "path": str(dest),
+        "mime_type": mime_type,
+        "size": size,
+    }
+
+
 def _file_to_image(entry: Any) -> dict[str, str] | None:
     """Read an uploaded image into the ACP attachment shape."""
     data, name = _file_to_b64(entry)
@@ -1222,18 +1288,41 @@ async def _handle_send_stream(
                 f"{prompt_str.strip()} {transcript}".strip() if prompt_str.strip() else transcript
             )
         attached_files = other_files
-    images = [image for entry in attached_files if (image := _file_to_image(entry))]
+    effective_cwd = (
+        Path((cwd_val or "").strip()).expanduser() if (cwd_val or "").strip() else get_default_cwd()
+    )
+    images: list[dict[str, str]] = []
+    staged_files: list[dict[str, Any]] = []
+    unreadable_count = 0
+    batch_id = f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}"
+    for entry in attached_files:
+        if _is_image_attachment(entry):
+            image = _file_to_image(entry)
+            if image is None:
+                unreadable_count += 1
+            else:
+                images.append(image)
+        else:
+            staged = _stage_workspace_file(entry, effective_cwd, batch_id)
+            if staged is None:
+                unreadable_count += 1
+            else:
+                staged_files.append(staged)
     if not images and img_b64:
         images = [{"media_type": "image/png", "data": img_b64}]
-    if attached_files and len(images) != len(attached_files):
+    if unreadable_count:
         choices, val = _build_history_choices(current_sid, workspace_id)
+        detail = (
+            "One or more attachments could not be read. Remove them and try again."
+            if len(attached_files) > 1
+            else "The attachment could not be read. Remove it and try again."
+        )
         yield (
             current_msgs,
             current_msgs,
             current_artifacts,
             "error",
-            "One or more attachments could not be read. Remove them or use "
-            "PNG, JPEG, WebP, GIF, or BMP.",
+            detail,
             current_sid,
             current_res,
             None,
@@ -1242,7 +1331,7 @@ async def _handle_send_stream(
             gr.update(choices=choices, value=val),
         )
         return
-    if not prompt_str or not prompt_str.strip():
+    if not prompt_str.strip() and not staged_files and not images:
         choices, val = _build_history_choices(current_sid, workspace_id)
         yield (
             current_msgs,
@@ -1259,12 +1348,20 @@ async def _handle_send_stream(
         )
         return
 
-    user_content = prompt_str
+    user_parts: list[str] = []
     if images:
-        preview = "".join(
-            f"![image](data:{image['media_type']};base64,{image['data']})\n\n" for image in images
+        user_parts.append(
+            "\n\n".join(
+                f"![image](data:{image['media_type']};base64,{image['data']})" for image in images
+            )
         )
-        user_content = preview + prompt_str
+    if staged_files:
+        user_parts.append(
+            "\n".join(f"📎 `{item['name']}` ({item['size']} bytes)" for item in staged_files)
+        )
+    if prompt_str.strip():
+        user_parts.append(prompt_str)
+    user_content = "\n\n".join(user_parts)
 
     new_msgs = current_msgs + [{"role": "user", "content": user_content}]
     choices, val = _build_history_choices(current_sid, workspace_id)
@@ -1282,7 +1379,21 @@ async def _handle_send_stream(
         gr.update(choices=choices, value=val),
     )
 
-    agent_prompt = prompt_str
+    agent_prompt = prompt_str.strip() or (
+        "Inspect and respond to the attached file(s)."
+        if staged_files
+        else "Inspect and respond to the attached image(s)."
+    )
+    if staged_files:
+        file_lines = "\n".join(
+            f"- `{item['name']}` (`{item['mime_type']}`, {item['size']} bytes): `{item['path']}`"
+            for item in staged_files
+        )
+        agent_prompt = (
+            f"{agent_prompt}\n\n"
+            "Attached files staged in the workspace (read them with your filesystem tools):\n"
+            f"{file_lines}"
+        )
     if current_sid is None and current_msgs:
         transcript = "\n".join(
             f"{message.get('role', 'user').title()}: {message.get('content', '')}"
@@ -1291,7 +1402,7 @@ async def _handle_send_stream(
         agent_prompt = (
             "Continue this forked conversation. Treat the transcript as context, then answer "
             "the final user message.\n\n<conversation>\n"
-            f"{transcript}\n</conversation>\n\nFinal user message: {prompt_str}"
+            f"{transcript}\n</conversation>\n\nFinal user message: {agent_prompt}"
         )
 
     gen = stream_filesystem_agent(
@@ -1778,7 +1889,7 @@ with gr.Blocks(
 
                 prompt = gr.MultimodalTextbox(
                     placeholder="Ask Alfred",
-                    file_types=["image", "audio"],
+                    file_types=None,
                     file_count="multiple",
                     sources=["upload", "microphone"],
                     lines=1,
