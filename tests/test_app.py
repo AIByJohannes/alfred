@@ -1301,6 +1301,7 @@ def test_history_loader_uses_user_input_and_ignores_active_runs(tmp_path, monkey
         and getattr(fn.fn, "__name__", "") == "_load_session_into_state"
     )
     assert [event for _target, event in history_dep["targets"]] == ["input"]
+    assert history_dep["show_progress"] == "hidden"
 
     session_dir = _write_session(tmp_path, "20261204T120000Z-active", "Active turn")
     (session_dir / "messages.ndjson").write_text(
@@ -1325,6 +1326,13 @@ def test_history_loader_uses_user_input_and_ignores_active_runs(tmp_path, monkey
         current_status="idle",
     )
     assert all(item == gr.skip() for item in skipped_active)
+    restored = _load_session_into_state(
+        "20261204T120000Z-active",
+        "general",
+        current_sid=None,
+        current_status="idle",
+    )
+    assert restored[2:4] == ("20261204T120000Z-active", "running")
 
     # Deliberate selection when idle loads the saved transcript normally.
     monkeypatch.setattr("app.app.is_run_active", lambda _sid: False)
@@ -1914,6 +1922,58 @@ async def test_streaming_avoids_progress_flash_duplicate_sync_and_per_token_chur
     assert outputs[-1][3] == "done"
     assert outputs[-1][0][-1]["content"] == expected_text
     assert outputs[-1][1][-1]["content"] == expected_text
+
+
+async def test_silent_agent_keeps_stop_available_and_releases_run_before_error(
+    tmp_path, monkeypatch
+):
+    import asyncio
+
+    import gradio as gr
+
+    from app.app import _handle_send_stream
+
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setattr("app.app._RUN_HEARTBEAT_INTERVAL", 0.01)
+    received_session = None
+    ready = asyncio.Event()
+    disconnected = asyncio.Event()
+    cleaned_up = False
+
+    async def fake_stream(prompt, *, session_id, **kwargs):
+        nonlocal received_session, cleaned_up
+        received_session = session_id
+        ready.set()
+        try:
+            await disconnected.wait()
+            yield {"type": "error", "message": "ACP connection closed"}
+        finally:
+            cleaned_up = True
+
+    monkeypatch.setattr("app.app.stream_filesystem_agent", fake_stream)
+    stream = _handle_send_stream("hello", [], None, None, "auto", [], None, None, "general")
+    try:
+        initial = await anext(stream)
+        sid = initial[5]
+        assert sid and initial[3] == "running"
+        assert initial[9]["stop_btn"] is True
+        assert initial[9]["submit_btn"] is False
+        await ready.wait()
+        assert received_session == sid
+
+        heartbeat = await anext(stream)
+        assert "elapsed" in heartbeat[4]
+        assert all(value == gr.skip() for index, value in enumerate(heartbeat) if index != 4)
+
+        disconnected.set()
+        terminal = await anext(stream)
+        assert cleaned_up
+        assert terminal[3:6] == ("error", "ACP connection closed", sid)
+        assert terminal[9]["interactive"] is True
+        assert terminal[9]["submit_btn"] is True
+        assert terminal[9]["stop_btn"] is False
+    finally:
+        await stream.aclose()
 
 
 async def test_send_stages_text_and_generic_files_into_workspace(tmp_path, monkeypatch):

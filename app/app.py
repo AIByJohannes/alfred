@@ -19,6 +19,7 @@ from models import FsAgentBackend
 from scripts.common import (
     answer_question,
     cancel_run,
+    ensure_session,
     get_default_cwd,
     get_runtime_root,
     get_sessions_root,
@@ -230,12 +231,12 @@ def _render_status(st: str, dt: str) -> str:
         # Quiet defaults: no banner noise when idle or after a turn completes.
         return ""
     if st in {"running", "waiting", "cancelling"}:
-        icon = '<i class="fas fa-spinner fa-spin"></i> '
+        icon = '<span class="status-spinner" aria-hidden="true"></span>'
         cls = "status-running"
     else:
-        icon = '<i class="fas fa-exclamation-triangle"></i> '
+        icon = ""
         cls = "status-error"
-    label = html.escape(str(dt or ""))
+    label = html.escape("Stopping Alfred…" if st == "cancelling" else str(dt or ""))
     return (
         f'<div class="status-banner {cls}">{icon}'
         f'<span id="status-indicator">{label}</span></div>'
@@ -394,12 +395,13 @@ def _load_session_into_state(
             choices, _ = _build_history_choices(sid, workspace_id)
             updated_drafts = _store_draft(drafts, current_sid, current_prompt)
             restored_draft = _pop_draft(updated_drafts, sid)
+            active = is_run_active(sid)
             return (
                 loaded,
                 [],
                 sid,
-                "idle",
-                "Session loaded.",
+                "running" if active else "idle",
+                "Alfred is still working…" if active else "Session loaded.",
                 None,
                 None,
                 None,
@@ -580,12 +582,13 @@ def _load_session_into_state(
     choices, _ = _build_history_choices(sid, workspace_id)
     updated_drafts = _store_draft(drafts, current_sid, current_prompt)
     restored_draft = _pop_draft(updated_drafts, sid)
+    active = is_run_active(sid)
     return (
         new_msgs,
         new_artifacts,
         sid,
-        "idle",
-        "Session loaded.",
+        "running" if active else "idle",
+        "Alfred is still working…" if active else "Session loaded.",
         None,
         None,
         None,
@@ -1151,20 +1154,9 @@ async def _handle_voice_prompt_change(
         yield tuple(gr.skip() for _ in range(_SEND_OUTPUT_COUNT))
         return
     if is_run_active(current_sid):
-        choices, val = _build_history_choices(current_sid, workspace_id)
-        yield (
-            current_msgs,
-            current_msgs,
-            current_artifacts,
-            "error",
-            "This conversation is still running. Press Stop before recording voice.",
-            current_sid,
-            current_res,
-            None,
-            None,
-            gr.update(value={"text": prompt_str, "files": other_files}),
-            gr.update(choices=choices, value=val),
-        )
+        gr.Warning("This conversation is still running. Press Stop before recording voice.")
+        skip = gr.skip()
+        yield (skip,) * 9 + (gr.update(value={"text": prompt_str, "files": other_files}), skip)
         return
 
     choices, val = _build_history_choices(current_sid, workspace_id)
@@ -1230,6 +1222,8 @@ async def _handle_voice_prompt_change(
 
 
 _STREAM_FLUSH_INTERVAL = 0.045
+_RUN_HEARTBEAT_INTERVAL = 5.0
+_WORKING_DETAIL = "Alfred is processing your query..."
 
 
 def _delta_stream_update(msgs: list[dict]) -> tuple[Any, ...]:
@@ -1262,7 +1256,9 @@ async def _handle_send_stream(
     workspace_id: str,
 ):
     if is_run_active(current_sid):
-        raise gr.Error("This conversation is still running. Answer its question or press Stop.")
+        gr.Warning("This conversation is still running. Answer its question or press Stop.")
+        yield tuple(gr.skip() for _ in range(_SEND_OUTPUT_COUNT))
+        return
     prompt_str, attached_files = _parse_prompt_payload(prompt_text)
     audio_files, other_files = _split_attachments(attached_files)
     if audio_files:
@@ -1364,20 +1360,6 @@ async def _handle_send_stream(
     user_content = "\n\n".join(user_parts)
 
     new_msgs = current_msgs + [{"role": "user", "content": user_content}]
-    choices, val = _build_history_choices(current_sid, workspace_id)
-    yield (
-        new_msgs,
-        new_msgs,
-        current_artifacts,
-        "running",
-        "Alfred is processing your query...",
-        current_sid,
-        current_res,
-        None,
-        None,
-        gr.update(value={"text": "", "files": []}),
-        gr.update(choices=choices, value=val),
-    )
 
     agent_prompt = prompt_str.strip() or (
         "Inspect and respond to the attached file(s)."
@@ -1405,23 +1387,82 @@ async def _handle_send_stream(
             f"{transcript}\n</conversation>\n\nFinal user message: {agent_prompt}"
         )
 
+    choices, val = _build_history_choices(current_sid, workspace_id)
+    try:
+        new_sid, _ = ensure_session(current_sid)
+    except (OSError, ValueError) as error:
+        skip = gr.skip()
+        yield (
+            skip,
+            skip,
+            skip,
+            "error",
+            f"Could not prepare the conversation: {error}",
+            skip,
+            skip,
+            skip,
+            skip,
+            gr.update(interactive=True, submit_btn=True, stop_btn=False),
+            skip,
+        )
+        return
     gen = stream_filesystem_agent(
         agent_prompt,
         cwd=cwd_val or None,
-        session_id=current_sid,
+        session_id=new_sid,
         backend=cast(FsAgentBackend, backend_val),
         images=images or None,
         workspace_id=workspace_id,
     )
 
     new_arts = list(current_artifacts)
-    new_sid = current_sid
     res_b = current_res
     last_delta_flush: float | None = None
-
+    started_at = time.monotonic()
+    detail = _WORKING_DETAIL
+    final_status = "error"
+    msg = "Agent stream ended without a terminal result."
+    # Start reading before publishing the session ID so Stop can reach the ACP run
+    # even while its subprocess is starting and before it sends its first event.
+    next_event = asyncio.ensure_future(anext(gen))
     try:
-        async for event in gen:
+        yield (
+            new_msgs,
+            new_msgs,
+            current_artifacts,
+            "running",
+            detail,
+            new_sid,
+            current_res,
+            None,
+            None,
+            gr.update(
+                value={"text": "", "files": []}, interactive=False, submit_btn=False, stop_btn=True
+            ),
+            gr.update(choices=choices, value=val),
+        )
+        while True:
+            ready, _ = await asyncio.wait({next_event}, timeout=_RUN_HEARTBEAT_INTERVAL)
+            if not ready:
+                skip = gr.skip()
+                elapsed = int(time.monotonic() - started_at)
+                yield (skip,) * 4 + (f"{detail} ({elapsed}s elapsed)",) + (skip,) * 6
+                continue
+            try:
+                event = next_event.result()
+            except StopAsyncIteration:
+                break
             et = event.get("type", "")
+            if et == "done":
+                outcome = str(event.get("result", ""))
+                final_status = {"completed": "done", "cancelled": "cancelled"}.get(outcome, "error")
+                msg = event.get("result") or event.get("message") or "Run complete."
+                break
+            if et == "error":
+                msg = event.get("message") or "The run failed."
+                break
+
+            next_event = asyncio.ensure_future(anext(gen))
             if et == "delta":
                 text = read_text(event)
                 if text:
@@ -1458,12 +1499,13 @@ async def _handle_send_stream(
                 )
             elif et in {"question", "question_error"}:
                 skip = gr.skip()
+                detail = event.get("message") or "Alfred needs your answer."
                 yield (
                     new_msgs,
                     new_msgs,
                     skip,
                     "waiting",
-                    event.get("message") or "Alfred needs your answer.",
+                    detail,
                     skip,
                     skip,
                     skip,
@@ -1474,12 +1516,13 @@ async def _handle_send_stream(
             elif et == "tool_request":
                 new_msgs = new_msgs + [_tool_event_message(event, "request")]
                 skip = gr.skip()
+                detail = f"Running {event.get('name', 'tool')}..."
                 yield (
                     new_msgs,
                     new_msgs,
                     skip,
                     "running",
-                    f"Running {event.get('name', 'tool')}...",
+                    detail,
                     skip,
                     skip,
                     skip,
@@ -1491,16 +1534,17 @@ async def _handle_send_stream(
                 new_msgs = new_msgs + [_tool_event_message(event, "result")]
                 is_error = str(event.get("is_error", "false")).lower() == "true"
                 skip = gr.skip()
+                detail = (
+                    f"{event.get('name', 'tool')} failed; Alfred is continuing..."
+                    if is_error
+                    else _WORKING_DETAIL
+                )
                 yield (
                     new_msgs,
                     new_msgs,
                     skip,
                     "running",
-                    (
-                        f"{event.get('name', 'tool')} failed; Alfred is continuing..."
-                        if is_error
-                        else "Alfred is processing your query..."
-                    ),
+                    detail,
                     skip,
                     skip,
                     skip,
@@ -1524,81 +1568,29 @@ async def _handle_send_stream(
                     skip,
                     skip,
                 )
-            elif et == "done":
-                outcome = str(event.get("result", ""))
-                final_status = (
-                    "done"
-                    if outcome == "completed"
-                    else ("cancelled" if outcome == "cancelled" else "error")
-                )
-                msg = event.get("result") or event.get("message") or "Run complete."
-                _mark_last_assistant(new_msgs, final_status)
-                choices, val = _build_history_choices(new_sid, workspace_id)
-                yield (
-                    new_msgs,
-                    new_msgs,
-                    new_arts,
-                    final_status,
-                    msg,
-                    new_sid,
-                    res_b,
-                    None,
-                    None,
-                    gr.update(),
-                    gr.update(choices=choices, value=val),
-                )
-                return
-            elif et == "error":
-                msg = event.get("message") or "The run failed."
-                _mark_last_assistant(new_msgs, "error")
-                choices, val = _build_history_choices(new_sid, workspace_id)
-                yield (
-                    new_msgs,
-                    new_msgs,
-                    new_arts,
-                    "error",
-                    msg,
-                    new_sid,
-                    res_b,
-                    None,
-                    None,
-                    gr.update(),
-                    gr.update(choices=choices, value=val),
-                )
-                return
-        _mark_last_assistant(new_msgs, "error")
-        choices, val = _build_history_choices(new_sid, workspace_id)
-        yield (
-            new_msgs,
-            new_msgs,
-            new_arts,
-            "error",
-            "Agent stream ended without a terminal result.",
-            new_sid,
-            res_b,
-            None,
-            None,
-            gr.update(),
-            gr.update(choices=choices, value=val),
-        )
     except Exception as e:
-        _mark_last_assistant(new_msgs, "error")
-        choices, val = _build_history_choices(new_sid, workspace_id)
-        yield (
-            new_msgs,
-            new_msgs,
-            new_arts,
-            "error",
-            f"Error: {e}",
-            new_sid,
-            res_b,
-            None,
-            None,
-            gr.update(),
-            gr.update(choices=choices, value=val),
-        )
+        msg = f"Error: {e}"
     finally:
+        if not next_event.done():
+            next_event.cancel()
+        await asyncio.gather(next_event, return_exceptions=True)
         await gen.aclose()
+
+    _mark_last_assistant(new_msgs, final_status)
+    choices, val = _build_history_choices(new_sid, workspace_id)
+    yield (
+        new_msgs,
+        new_msgs,
+        new_arts,
+        final_status,
+        msg,
+        new_sid,
+        res_b,
+        None,
+        None,
+        gr.update(interactive=True, submit_btn=True, stop_btn=False),
+        gr.update(choices=choices, value=val),
+    )
 
 
 def _clear_state(
@@ -2109,6 +2101,7 @@ with gr.Blocks(
             chatbot,
             deleted_chats_dropdown,
         ],
+        show_progress="hidden",
         api_visibility="private",
     )
     restore_chat_btn.click(
@@ -2163,6 +2156,7 @@ with gr.Blocks(
             clarification_custom,
             clarification_id,
         ],
+        queue=False,
         show_progress="hidden",
         api_visibility="private",
     )
@@ -2186,6 +2180,7 @@ with gr.Blocks(
         _render_artifacts,
         inputs=[artifacts],
         outputs=[artifacts_html],
+        queue=False,
         show_progress="hidden",
         api_visibility="private",
     )
@@ -2227,6 +2222,7 @@ with gr.Blocks(
             drafts,
             chatbot,
         ],
+        show_progress="hidden",
         api_visibility="private",
     ).then(
         _refresh_deleted,
@@ -2257,6 +2253,7 @@ with gr.Blocks(
                 drafts,
                 chatbot,
             ],
+            show_progress="hidden",
             api_visibility="private",
         ).success(
             _show_chat_view,
@@ -2290,6 +2287,7 @@ with gr.Blocks(
             drafts,
             chatbot,
         ],
+        show_progress="hidden",
         api_visibility="private",
     )
     fork_btn.click(
@@ -2309,6 +2307,7 @@ with gr.Blocks(
             drafts,
             chatbot,
         ],
+        show_progress="hidden",
         api_visibility="private",
     )
 
@@ -2330,6 +2329,7 @@ with gr.Blocks(
             prompt,
             drafts,
         ],
+        show_progress="hidden",
         api_visibility="private",
     ).success(
         _show_chat_view,
@@ -2342,6 +2342,8 @@ with gr.Blocks(
     def _stop_run(sid):
         if cancel_run(sid):
             return "cancelling", "Stopping Alfred…"
+        if not is_run_active(sid):
+            return "idle", "Run already ended."
         return gr.skip(), gr.skip()
 
     prompt.stop(
@@ -2435,6 +2437,7 @@ with gr.Blocks(
             restore_chat_btn,
             prompt,
         ],
+        queue=False,
         show_progress="hidden",
         api_visibility="private",
     )
@@ -2443,22 +2446,18 @@ with gr.Blocks(
             _action_controls_state,
             inputs=[status, messages],
             outputs=[fork_btn],
+            queue=False,
             show_progress="hidden",
             api_visibility="private",
         )
 
     # Keep the visible status banner in sync with run state
-    status.change(
+    gr.on(
+        [status.change, status_detail.change],
         _render_status,
         inputs=[status, status_detail],
         outputs=[status_html],
-        show_progress="hidden",
-        api_visibility="private",
-    )
-    status_detail.change(
-        _render_status,
-        inputs=[status, status_detail],
-        outputs=[status_html],
+        queue=False,
         show_progress="hidden",
         api_visibility="private",
     )
