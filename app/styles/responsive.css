@@ -1,0 +1,90 @@
+/* ── Responsive safeguards ───────────────────────────── */
+
+@media (max-width: 768px) {
+  #sidebar {
+    width: 85vw !important;
+    max-width: 85vw !important;
+    left: -85vw !important;
+  }
+
+  .header-row {
+    min-height: 48px !important;
+    padding: 0.35rem 0.75rem 0.35rem 3.25rem !important;
+  }
+
+  .chat-center-wrapper {
+    padding: 0.5rem 0.75rem max(0.65rem, env(safe-area-inset-bottom)) !important;
+    gap: 0.45rem !important;
+  }
+
+  .settings-page-wrapper {
+    padding: 0.85rem 0.75rem max(1.25rem, env(safe-area-inset-bottom)) !important;
+    gap: 0.8rem !important;
+  }
+
+  .settings-section {
+    padding: 0.85rem 0.9rem !important;
+  }
+
+  .settings-grid-row {
+    flex-direction: column !important;
+    align-items: stretch !important;
+  }
+
+  .settings-input-action-row {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 0.5rem !important;
+  }
+
+  .settings-input-action-row .settings-btn,
+  .settings-input-action-row .settings-btn > a,
+  .settings-input-action-row .settings-btn button {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .chat-center-wrapper::before {
+    width: 240px !important;
+    height: 240px !important;
+  }
+
+  .chat-center-wrapper:has(#chatbot .placeholder-content)::before {
+    top: calc(50% - 5vh - 33px) !important;
+  }
+
+  #chatbot .placeholder-content {
+    min-height: 240px !important;
+    padding: 1.25rem 0.75rem !important;
+  }
+
+  #chatbot .placeholder-content h2 {
+    font-size: 1.15rem !important;
+  }
+
+  #chatbot .placeholder-content h3 {
+    font-size: 1.35rem !important;
+  }
+
+  .history-radio label {
+    min-height: 44px !important;
+  }
+
+  .btn-secondary-custom {
+    min-height: 36px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .chat-center-wrapper:has(#chatbot .placeholder-content)::before {
+    animation: none !important;
+  }
+}

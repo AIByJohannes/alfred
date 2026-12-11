@@ -1,6 +1,7 @@
 # Alfred Gradio Web Interface UX Redesign
 
-**Status:** Partially superseded — see the note below  
+**Status:** Historical proposal. See the [current workbench architecture](../app/README.md#architecture).
+
 **Owner:** Alfred project  
 **Last updated:** 2026-10-19
 
@@ -53,7 +54,7 @@ This remains a local-first Gradio application. A custom JavaScript frontend is n
 
 The current workbench successfully provides streamed agent output, session history, image input, voice transcription, backend selection, working-directory selection, and artifact reporting. The UX is nevertheless fragile and difficult to evolve.
 
-The current implementation is concentrated in:
+At the time of this proposal, the implementation was concentrated in:
 
 - `app/app.py`: UI construction, state, rendering helpers, filesystem reads, event handlers, and streaming orchestration;
 - `app/style.css`: layout and visual behavior implemented through extensive overrides of Gradio-generated markup.

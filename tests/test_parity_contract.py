@@ -9,7 +9,7 @@ NATIVE_BINARY = Path(__file__).resolve().parents[1] / "cli/target/debug/alfred"
 
 
 def test_gradio_fork_uses_new_backend_identity_and_workspace(monkeypatch, tmp_path):
-    from app.app import _fork_session
+    from app.conversations import _fork_session
 
     monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
     calls = []
@@ -20,7 +20,7 @@ def test_gradio_fork_uses_new_backend_identity_and_workspace(monkeypatch, tmp_pa
             return {"id": "new-fork", "forked_from": "original"}
         return []
 
-    monkeypatch.setattr("app.app.session_command", command)
+    monkeypatch.setattr("app.conversations.session_command", command)
     messages = [{"role": "user", "content": "Keep this context"}]
     result = _fork_session(messages, [], "general", "original")
     assert calls[0] == ("fork", "original", "--workspace", "general")
@@ -29,10 +29,10 @@ def test_gradio_fork_uses_new_backend_identity_and_workspace(monkeypatch, tmp_pa
 
 
 def test_gradio_full_trace_preserves_original_unicode_and_backticks(monkeypatch, tmp_path):
-    from app.app import _inspect_trace
+    from app.conversations import _inspect_trace
 
     monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
-    monkeypatch.setattr("app.app.session_command", lambda *args: {"messages": []})
+    monkeypatch.setattr("app.conversations.session_command", lambda *args: {"messages": []})
     directory = tmp_path / "sessions" / "trace-chat"
     directory.mkdir(parents=True)
     output = "λ\n```\n" * 4000
@@ -49,14 +49,14 @@ def test_gradio_full_trace_preserves_original_unicode_and_backticks(monkeypatch,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome, expected", [("cancelled", "cancelled"), ("failed", "error")])
 async def test_gradio_never_displays_non_success_as_done(monkeypatch, tmp_path, outcome, expected):
-    from app.app import _handle_send_stream
+    from app.submission import _handle_send_stream
 
     monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
 
     async def stream(*args, **kwargs):
         yield {"type": "done", "result": outcome}
 
-    monkeypatch.setattr("app.app.stream_filesystem_agent", stream)
+    monkeypatch.setattr("app.submission.stream_filesystem_agent", stream)
     outputs = [
         item
         async for item in _handle_send_stream(
@@ -73,7 +73,7 @@ async def test_gradio_never_displays_non_success_as_done(monkeypatch, tmp_path, 
 def test_native_backend_fork_reopens_in_gradio_without_a_model_request(tmp_path, monkeypatch):
     import subprocess
 
-    from app.app import _fork_session, _load_session_into_state
+    from app.conversations import _fork_session, _load_session_into_state
 
     model_root = tmp_path / "model-sessions"
     model_root.mkdir(exist_ok=True)
@@ -93,8 +93,12 @@ def test_native_backend_fork_reopens_in_gradio_without_a_model_request(tmp_path,
             raise RuntimeError(payload["error"])
         return payload
 
-    monkeypatch.setattr("app.app.session_command", lambda *args: command("session", *args))
-    monkeypatch.setattr("app.app.workspace_command", lambda *args: command("workspace", *args))
+    monkeypatch.setattr(
+        "app.conversations.session_command", lambda *args: command("session", *args)
+    )
+    monkeypatch.setattr(
+        "app.conversations.workspace_command", lambda *args: command("workspace", *args)
+    )
     result = _fork_session(messages, [], "general", "source")
     target = result[1]
     assert target != "source"
@@ -149,7 +153,7 @@ def test_native_cross_interface_resume_tool_metadata_rename_and_recoverable_dele
 
     import gradio as gr
 
-    from app.app import (
+    from app.conversations import (
         _delete_chat,
         _load_session_into_state,
         _rename_chat,
@@ -224,8 +228,12 @@ def test_native_cross_interface_resume_tool_metadata_rename_and_recoverable_dele
             raise RuntimeError(payload["error"])
         return payload
 
-    monkeypatch.setattr("app.app.session_command", lambda *args: command("session", *args))
-    monkeypatch.setattr("app.app.workspace_command", lambda *args: command("workspace", *args))
+    monkeypatch.setattr(
+        "app.conversations.session_command", lambda *args: command("session", *args)
+    )
+    monkeypatch.setattr(
+        "app.conversations.workspace_command", lambda *args: command("workspace", *args)
+    )
 
     # 1. Gradio lists and reopens the TUI chat with ordered turns & tool metadata.
     assert [s["id"] for s in get_sessions("general")] == [chat_id]

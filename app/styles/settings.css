@@ -1,0 +1,304 @@
+/* ── Dedicated Settings & tools page ─────────────────── */
+
+.settings-page-wrapper {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 1rem !important;
+  width: 100% !important;
+  max-width: 820px !important;
+  margin: 0 auto !important;
+  padding: 1.25rem 1.25rem 2rem !important;
+}
+
+.settings-section {
+  flex: 0 0 auto !important;
+  background: var(--bg-secondary) !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: var(--radius) !important;
+  padding: 1.1rem 1.2rem !important;
+  gap: 0.9rem !important;
+}
+
+.settings-section .form {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  gap: 0.85rem !important;
+  overflow: visible !important;
+}
+
+.settings-section .form > .block,
+.settings-section .settings-field {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  overflow: visible !important;
+}
+
+.settings-section-heading h3 {
+  font-size: 0.74rem !important;
+  font-weight: 600 !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.08em !important;
+  color: var(--text-muted) !important;
+  margin: 0 !important;
+}
+
+.settings-grid-row {
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 0.85rem !important;
+}
+
+.settings-grid-row > * {
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+}
+
+.settings-input-action-row {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: flex-end !important;
+  gap: 0.65rem !important;
+}
+
+.settings-input-action-row > .form,
+.settings-input-action-row > .settings-field {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+.settings-action-row {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 0.55rem !important;
+}
+
+.settings-action-row-divider {
+  padding-top: 0.75rem !important;
+  margin-top: 0.1rem !important;
+  border-top: 1px solid rgba(171, 178, 191, 0.1) !important;
+}
+
+/* Unified labels, textboxes, and dropdowns inside Settings cards */
+.settings-section .settings-field [data-testid="block-info"] {
+  display: block !important;
+  font-size: 0.78rem !important;
+  font-weight: 500 !important;
+  color: var(--text-muted) !important;
+  margin: 0 0 0.4rem 0 !important;
+  line-height: 1.25 !important;
+}
+
+.settings-section .settings-field label,
+.settings-section .settings-field .container {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.settings-section .settings-field input:not([role="combobox"]),
+.settings-section .settings-field textarea {
+  height: 38px !important;
+  min-height: 38px !important;
+  padding: 0 0.75rem !important;
+  background: var(--input-bg) !important;
+  border: 1px solid rgba(171, 178, 191, 0.18) !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+  color: var(--text) !important;
+  font-size: 0.85rem !important;
+  line-height: 1.35 !important;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+
+.settings-section .settings-field textarea {
+  padding: 0.55rem 0.75rem !important;
+  resize: none !important;
+  overflow: hidden !important;
+}
+
+.settings-section .settings-field input:not([role="combobox"])::placeholder,
+.settings-section .settings-field textarea::placeholder {
+  color: var(--text-muted) !important;
+  opacity: 0.9 !important;
+}
+
+.settings-section .settings-field input:not([role="combobox"]):hover,
+.settings-section .settings-field textarea:hover {
+  border-color: rgba(171, 178, 191, 0.3) !important;
+}
+
+.settings-section .settings-field input:not([role="combobox"]):focus,
+.settings-section .settings-field textarea:focus {
+  background: #323842 !important;
+  border-color: rgba(97, 175, 239, 0.6) !important;
+  box-shadow: 0 0 0 2px rgba(97, 175, 239, 0.2) !important;
+  outline: none !important;
+}
+
+.settings-section .settings-field .wrap {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+
+.settings-section .settings-field .wrap-inner {
+  height: 38px !important;
+  min-height: 38px !important;
+  padding: 0 0.75rem !important;
+  background: var(--input-bg) !important;
+  border: 1px solid rgba(171, 178, 191, 0.18) !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+  display: flex !important;
+  align-items: center !important;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+
+.settings-section .settings-field .wrap-inner:hover {
+  border-color: rgba(171, 178, 191, 0.3) !important;
+}
+
+.settings-section .settings-field .wrap-inner.show_options,
+.settings-section .settings-field .wrap-inner:focus-within {
+  background: #323842 !important;
+  border-color: rgba(97, 175, 239, 0.6) !important;
+  box-shadow: 0 0 0 2px rgba(97, 175, 239, 0.2) !important;
+}
+
+.settings-section .settings-field .secondary-wrap {
+  width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.45rem !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.settings-section .settings-field input[role="combobox"] {
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  color: var(--text) !important;
+  font-size: 0.85rem !important;
+  line-height: 1.35 !important;
+}
+
+.settings-section .settings-field .icon-wrap {
+  position: static !important;
+  transform: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 16px !important;
+  height: 16px !important;
+  margin: 0 0 0 auto !important;
+  padding: 0 !important;
+  flex-shrink: 0 !important;
+  color: var(--text-muted) !important;
+}
+
+.settings-section .settings-field .options {
+  margin-top: 0.35rem !important;
+  padding: 0.3rem !important;
+  background: #21252b !important;
+  border: 1px solid rgba(171, 178, 191, 0.18) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45) !important;
+}
+
+.settings-section .settings-field .options li.item {
+  border-radius: 7px !important;
+  font-size: 0.84rem !important;
+  padding: 0.42rem 0.65rem !important;
+}
+
+/* Uniform Settings buttons (both gr.Button and gr.DownloadButton) */
+.settings-section .settings-btn {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+}
+
+.settings-section button.settings-btn,
+.settings-section .settings-btn > a,
+.settings-section .settings-btn button {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: 38px !important;
+  min-height: 38px !important;
+  width: auto !important;
+  padding: 0 0.95rem !important;
+  background: #323842 !important;
+  color: #d7dae0 !important;
+  border: 1px solid rgba(171, 178, 191, 0.18) !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+  font-size: 0.84rem !important;
+  font-weight: 500 !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+  text-decoration: none !important;
+  cursor: pointer !important;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
+}
+
+.settings-section button.settings-btn:hover,
+.settings-section .settings-btn > a:hover,
+.settings-section .settings-btn button:hover {
+  background: #3a414e !important;
+  border-color: rgba(171, 178, 191, 0.3) !important;
+  color: #e6eaf2 !important;
+}
+
+.settings-section button.settings-btn:focus-visible,
+.settings-section .settings-btn > a:focus-visible,
+.settings-section .settings-btn button:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 1px !important;
+}
+
+.settings-section .settings-inline-btn-sm,
+.settings-section .settings-inline-btn-sm > a,
+.settings-section .settings-inline-btn-sm button {
+  min-width: 96px !important;
+}
+
+.settings-section .settings-inline-btn-md,
+.settings-section .settings-inline-btn-md > a,
+.settings-section .settings-inline-btn-md button {
+  min-width: 172px !important;
+}
+
+.settings-section button.settings-btn-danger,
+.settings-section .settings-btn-danger button {
+  color: var(--danger) !important;
+}
+
+.settings-section button.settings-btn-danger:hover,
+.settings-section .settings-btn-danger button:hover {
+  background: rgba(224, 108, 117, 0.14) !important;
+  border-color: rgba(224, 108, 117, 0.44) !important;
+  color: #f08a92 !important;
+}
+
+.settings-section .settings-code-block {
+  border: 1px solid rgba(171, 178, 191, 0.14) !important;
+  border-radius: 10px !important;
+  overflow: hidden !important;
+}

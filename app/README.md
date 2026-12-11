@@ -12,15 +12,28 @@ just run
 
 The Gradio app imports and calls Python wrappers directly; no API proxy is needed for the UI.
 
+## Architecture
+
+The launch entry point is [app.py](app.py). [server.py](server.py) owns launch configuration,
+theme, and stylesheet loading. [workbench.py](workbench.py) assembles the chat and binds
+Gradio events. [settings.py](settings.py) builds the Settings & tools view.
+
+[submission.py](submission.py) owns the prompt and run lifecycle. It builds Gradio updates
+in one place so a status heartbeat can update the banner without replacing the transcript
+or composer. [conversations.py](conversations.py) owns session navigation, workspace
+membership, and drafts. Both use [transcript.py](transcript.py) to render ACP deltas and tool
+activity. [attachments.py](attachments.py) handles uploaded files and audio before
+submission. [presentation.py](presentation.py) renders the workbench's status and artifacts.
+
 ## Configuration
 
 - Gradio binds to `127.0.0.1:8501` by default when launched via `python app/app.py` (`just serve`).
 - Set `ALFRED_WEB_HOST=0.0.0.0` (or `GRADIO_SERVER_NAME`) and `ALFRED_WEB_PORT` (or `GRADIO_SERVER_PORT`) to expose the workbench on your local network.
 - Set `ALFRED_WEB_AUTH=user:password` (comma-separated for multiple users) to enable Gradio's built-in login gate.
 - Set `ALFRED_WEB_SSL_CERTFILE` and `ALFRED_WEB_SSL_KEYFILE` (plus `ALFRED_WEB_SSL_VERIFY=false` for local self-signed certs) to serve over HTTPS so mobile browsers allow inline microphone recording on LAN.
-- Uses a customized `gr.themes.Base()` dark theme (local `Inter` / `JetBrains Mono` stack, rounded surfaces, no external fonts) plus `app/style.css`, with `pwa=True` enabled for phone home-screen installation.
+- Uses a customized `gr.themes.Base()` dark theme (local `Inter` / `JetBrains Mono` stack, rounded surfaces, no external fonts) plus the styles in [styles/](styles/), with `pwa=True` enabled for phone home-screen installation.
 - Alfred is dark-first: the app sets the documented `?__theme=dark` parameter on
-  first load. Removing that parameter (`head` in `app/app.py`) falls back to the
+  first load. Removing that parameter (`head` in [server.py](server.py)) falls back to the
   system light/dark preference.
 - Run with live reload: `gradio app/app.py --watch-dirs app`.
 
@@ -29,12 +42,10 @@ The Gradio app imports and calls Python wrappers directly; no API proxy is neede
 The workbench is a single-viewport, chat-first shell:
 
 - One collapsible `gr.Sidebar` holds New Chat, workspace selection, session
-  history, and a collapsed **Settings** accordion (working directory, backend,
-  new workspace, reset transcript).
+  history, and a button that opens the **Settings & tools** view.
 - The main column owns the remaining height. Only the transcript scrolls; the
   composer is always visible, including on short windows.
-- Voice input (microphone recording and audio upload) lives in a collapsed
-  accordion in normal layout flow. It must never float over the transcript.
+- Voice input lives in the composer in normal layout flow.
 - Attachments and submission use the native `gr.MultimodalTextbox`.
 - Run state appears in a compact status line above the composer and stays hidden
   while idle.
@@ -46,7 +57,7 @@ The workbench is a single-viewport, chat-first shell:
 - Do not target internal message markup (`.message-row`, `.user`, `.bot`,
   `[data-testid=...]`, deep `.wrap` / `.form` chains).
 - No external fonts, CDNs, or analytics requests.
-- Keep `app/style.css` free of fixed-width floating controls.
+- Keep the chat stylesheet free of fixed-width floating controls.
 
 ## Tests
 
@@ -59,5 +70,4 @@ and a narrow viewport.
 ## Historical design notes
 
 [`docs/gradio-web-interface-design.md`](../docs/gradio-web-interface-design.md)
-records the larger original UX proposal. The implemented change is deliberately
-smaller: native Gradio components, a shallow stylesheet, and no module split.
+records the original UX proposal.
