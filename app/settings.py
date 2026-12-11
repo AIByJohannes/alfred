@@ -1,4 +1,4 @@
-"""Construct the existing Settings & tools view and expose its controls."""
+"""Construct the Settings page and expose its controls."""
 
 from dataclasses import dataclass
 
@@ -9,7 +9,6 @@ from scripts.common import get_default_cwd
 
 @dataclass
 class SettingsView:
-    settings_view: gr.Column
     settings_back_btn: gr.Button
     cwd: gr.Textbox
     fs_backend: gr.Dropdown
@@ -30,9 +29,9 @@ class SettingsView:
 
 
 def build_settings_view() -> SettingsView:
-    with gr.Column(visible=False, elem_id="settings-view") as settings_view:
+    with gr.Column(elem_id="settings-view"):
         with gr.Row(elem_classes=["header-row"]):
-            gr.Markdown("# Settings & tools", elem_classes=["header-title"])
+            gr.Markdown("# Settings", elem_classes=["header-title"])
             settings_back_btn = gr.Button(
                 "← Back to chat",
                 size="sm",
@@ -176,7 +175,6 @@ def build_settings_view() -> SettingsView:
                 )
 
     return SettingsView(
-        settings_view=settings_view,
         settings_back_btn=settings_back_btn,
         cwd=cwd,
         fs_backend=fs_backend,

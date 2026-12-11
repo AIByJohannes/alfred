@@ -348,44 +348,53 @@ def test_header_and_inline_rows_prevent_button_wrapping():
     assert ".inline-action-row" in css
 
 
-def test_settings_nav_button_and_dedicated_page_view():
+def test_settings_links_use_client_navigation():
     from app.app import demo
-    from app.presentation import _show_chat_view, _toggle_settings_view
+    from app.navigation import OPEN_CHAT, OPEN_SETTINGS
 
     css = load_styles()
-    assert "#settings-nav-btn" in css
     assert "#settings-nav-btn::before" in css
-    assert "#settings-nav-btn::after" in css
-    assert "#settings-nav-btn.settings-nav-btn-active" in css
-    assert "#settings-view:not(.hide)" in css
-    assert ".settings-page-wrapper" in css
-    assert "#settings-accordion" not in css
+    assert 'html[data-alfred-page="settings"] #main-chat #chat-view' in css
+    assert 'html:not([data-alfred-page="settings"]) #main-chat #settings-view' in css
 
-    elem_ids = {
-        getattr(block, "elem_id", None)
-        for block in demo.blocks.values()
-        if getattr(block, "elem_id", None)
+    components = {
+        component["props"].get("elem_id"): component for component in demo.config["components"]
     }
-    assert {"settings-nav-btn", "settings-back-btn", "chat-view", "settings-view"} <= elem_ids
-    assert "settings-accordion" not in elem_ids
+    nav = components["settings-nav-btn"]
+    back = components["settings-back-btn"]
+    assert nav["props"]["value"] == "Settings"
+    assert any(
+        component["props"].get("value") == "# Settings" for component in demo.config["components"]
+    )
+    assert "chat-view" in components and "settings-view" in components
 
-    view, chat_upd, settings_upd, nav_upd = _toggle_settings_view("chat")
-    assert view == "settings"
-    assert chat_upd["visible"] is False
-    assert settings_upd["visible"] is True
-    assert "settings-nav-btn-active" in nav_upd["elem_classes"]
+    handlers = {
+        target: dep for dep in demo.config["dependencies"] for target in map(tuple, dep["targets"])
+    }
+    assert handlers[(nav["id"], "click")]["js"] == OPEN_SETTINGS
+    assert handlers[(back["id"], "click")]["js"] == OPEN_CHAT
 
-    view, chat_upd, settings_upd, nav_upd = _toggle_settings_view("settings")
-    assert view == "chat"
-    assert chat_upd["visible"] is True
-    assert settings_upd["visible"] is False
-    assert nav_upd["elem_classes"] == ["settings-nav-btn"]
 
-    view, chat_upd, settings_upd, nav_upd = _show_chat_view()
-    assert view == "chat"
-    assert chat_upd["visible"] is True
-    assert settings_upd["visible"] is False
-    assert nav_upd["elem_classes"] == ["settings-nav-btn"]
+def test_settings_route_uses_workbench_entry_point_and_leaves_other_routes_alone():
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+
+    from app.navigation import SettingsPage
+
+    workbench = FastAPI()
+    workbench.add_middleware(SettingsPage)
+
+    @workbench.get("/")
+    def home(request: Request):
+        return {"query": request.query_params.get("__theme")}
+
+    with TestClient(workbench) as client:
+        for path in ("/settings", "/settings/"):
+            response = client.get(path, params={"__theme": "dark"})
+            assert response.status_code == 200
+            assert response.json() == {"query": "dark"}
+        assert client.get("/settings/unknown").status_code == 404
+        assert client.post("/settings").status_code == 404
 
 
 def test_settings_controls_share_uniform_button_and_field_classes():

@@ -6,6 +6,9 @@ from pathlib import Path
 from typing import Any
 
 import gradio as gr
+from starlette.middleware import Middleware
+
+from app.navigation import SETTINGS_PATH, SettingsPage
 
 # Alfred is dark-first. Gradio selects light/dark from the system preference or
 # the documented `__theme` query parameter, so set that parameter once on load.
@@ -158,6 +161,12 @@ def load_styles() -> str:
     )
 
 
+def _build_head() -> str:
+    navigation = Path(__file__).with_name("navigation.js").read_text(encoding="utf-8")
+    navigation = navigation.replace("__ALFRED_SETTINGS_PATH__", SETTINGS_PATH)
+    return f"<script>{navigation}</script>\n{_FORCE_DARK_HEAD}"
+
+
 def serve(demo: gr.Blocks) -> None:
     launch_config = get_launch_config()
     if launch_config["server_name"] not in _LOOPBACK_HOSTS and launch_config["auth"] is None:
@@ -177,6 +186,7 @@ def serve(demo: gr.Blocks) -> None:
         ssl_verify=launch_config["ssl_verify"],
         theme=_build_theme(),
         css=load_styles(),
-        head=_FORCE_DARK_HEAD,
+        head=_build_head(),
+        app_kwargs={"middleware": [Middleware(SettingsPage)]},
         footer_links=[],
     )

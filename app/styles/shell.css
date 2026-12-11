@@ -416,7 +416,7 @@ div.column:has(> #main-chat) {
   outline-offset: -2px !important;
 }
 
-#settings-nav-btn.settings-nav-btn-active {
+html[data-alfred-page="settings"] #sidebar #settings-nav-btn {
   background: rgba(97, 175, 239, 0.14) !important;
   border-color: rgba(97, 175, 239, 0.42) !important;
   color: #e6eaf2 !important;
@@ -437,7 +437,7 @@ div.column:has(> #main-chat) {
 }
 
 #settings-nav-btn:hover::before,
-#settings-nav-btn.settings-nav-btn-active::before {
+html[data-alfred-page="settings"] #sidebar #settings-nav-btn::before {
   background-color: var(--accent) !important;
 }
 
@@ -461,7 +461,7 @@ div.column:has(> #main-chat) {
   transform: translateX(2px) !important;
 }
 
-#settings-nav-btn.settings-nav-btn-active::after {
+html[data-alfred-page="settings"] #sidebar #settings-nav-btn::after {
   background-color: var(--accent) !important;
 }
 
@@ -574,8 +574,8 @@ div.column:has(> #main-chat) {
   }
 }
 
-#chat-view:not(.hide),
-#settings-view:not(.hide) {
+#chat-view,
+#settings-view {
   display: flex !important;
   flex-direction: column !important;
   flex: 1 1 auto !important;
@@ -583,4 +583,9 @@ div.column:has(> #main-chat) {
   min-height: 0 !important;
   overflow: hidden !important;
   gap: 0 !important;
+}
+
+html[data-alfred-page="settings"] #main-chat #chat-view,
+html:not([data-alfred-page="settings"]) #main-chat #settings-view {
+  display: none !important;
 }

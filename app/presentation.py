@@ -2,9 +2,6 @@
 
 import html
 from pathlib import Path
-from typing import Any
-
-import gradio as gr
 
 
 def _render_status(st: str, dt: str) -> str:
@@ -44,28 +41,3 @@ def _render_artifacts(arts: list[dict]) -> str:
         )
     parts.append("</div>")
     return "".join(parts)
-
-
-def _view_updates(target: str) -> tuple[str, Any, Any, Any]:
-    normalized = "settings" if target == "settings" else "chat"
-    in_settings = normalized == "settings"
-    return (
-        normalized,
-        gr.update(visible=not in_settings),
-        gr.update(visible=in_settings),
-        gr.update(
-            elem_classes=(
-                ["settings-nav-btn", "settings-nav-btn-active"]
-                if in_settings
-                else ["settings-nav-btn"]
-            )
-        ),
-    )
-
-
-def _toggle_settings_view(current_view: str) -> tuple[str, Any, Any, Any]:
-    return _view_updates("chat" if current_view == "settings" else "settings")
-
-
-def _show_chat_view() -> tuple[str, Any, Any, Any]:
-    return _view_updates("chat")

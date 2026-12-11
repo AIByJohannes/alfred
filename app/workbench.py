@@ -19,12 +19,8 @@ from app.conversations import (
     _restore_chat,
     _workspace_choices,
 )
-from app.presentation import (
-    _render_artifacts,
-    _render_status,
-    _show_chat_view,
-    _toggle_settings_view,
-)
+from app.navigation import OPEN_CHAT, OPEN_SETTINGS
+from app.presentation import _render_artifacts, _render_status
 from app.settings import build_settings_view
 from app.submission import _handle_send_stream, _handle_voice_prompt_change
 from scripts.common import answer_question, cancel_run, is_run_active, pending_question
@@ -42,7 +38,6 @@ with gr.Blocks(
     pending_image = gr.State(None)
     pending_image_name = gr.State(None)
     drafts = gr.State({})
-    active_view = gr.State("chat")
 
     with gr.Sidebar(width=280, position="left", open=False, elem_id="sidebar"):
         gr.Markdown("## Alfred", elem_id="brand")
@@ -70,14 +65,14 @@ with gr.Blocks(
         )
         artifacts_html = gr.HTML(elem_classes=["artifacts-panel"])
         settings_nav_btn = gr.Button(
-            "Settings & tools",
+            "Settings",
             variant="secondary",
             elem_id="settings-nav-btn",
             elem_classes=["settings-nav-btn"],
         )
 
     with gr.Column(elem_id="main-chat"):
-        with gr.Column(visible=True, elem_id="chat-view") as chat_view:
+        with gr.Column(elem_id="chat-view"):
             with gr.Row(elem_classes=["header-row"]):
                 gr.Markdown("# Alfred", elem_classes=["header-title"])
                 fork_btn = gr.Button(
@@ -163,11 +158,9 @@ with gr.Blocks(
         drafts,
         chatbot,
     ]
-    _view_outputs = [active_view, chat_view, settings.settings_view, settings_nav_btn]
     settings_nav_btn.click(
-        _toggle_settings_view,
-        inputs=[active_view],
-        outputs=_view_outputs,
+        fn=None,
+        js=OPEN_SETTINGS,
         queue=False,
         show_progress="hidden",
         api_visibility="private",
@@ -179,8 +172,8 @@ with gr.Blocks(
         api_visibility="private",
     )
     settings.settings_back_btn.click(
-        _show_chat_view,
-        outputs=_view_outputs,
+        fn=None,
+        js=OPEN_CHAT,
         queue=False,
         show_progress="hidden",
         api_visibility="private",
@@ -328,8 +321,8 @@ with gr.Blocks(
             show_progress="hidden",
             api_visibility="private",
         ).success(
-            _show_chat_view,
-            outputs=_view_outputs,
+            fn=None,
+            js=OPEN_CHAT,
             queue=False,
             show_progress="hidden",
             api_visibility="private",
@@ -378,8 +371,8 @@ with gr.Blocks(
         show_progress="hidden",
         api_visibility="private",
     ).success(
-        _show_chat_view,
-        outputs=_view_outputs,
+        fn=None,
+        js=OPEN_CHAT,
         queue=False,
         show_progress="hidden",
         api_visibility="private",

@@ -16,7 +16,7 @@ The Gradio app imports and calls Python wrappers directly; no API proxy is neede
 
 The launch entry point is [app.py](app.py). [server.py](server.py) owns launch configuration,
 theme, and stylesheet loading. [workbench.py](workbench.py) assembles the chat and binds
-Gradio events. [settings.py](settings.py) builds the Settings & tools view.
+Gradio events. [settings.py](settings.py) builds the Settings page at `/settings`.
 
 [submission.py](submission.py) owns the prompt and run lifecycle. It builds Gradio updates
 in one place so a status heartbeat can update the banner without replacing the transcript
@@ -42,7 +42,7 @@ submission. [presentation.py](presentation.py) renders the workbench's status an
 The workbench is a single-viewport, chat-first shell:
 
 - One collapsible `gr.Sidebar` holds New Chat, workspace selection, session
-  history, and a button that opens the **Settings & tools** view.
+  history, and a button that opens the **Settings** page at `/settings`.
 - The main column owns the remaining height. Only the transcript scrolls; the
   composer is always visible, including on short windows.
 - Voice input lives in the composer in normal layout flow.
