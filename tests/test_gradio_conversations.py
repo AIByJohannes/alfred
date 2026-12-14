@@ -780,7 +780,7 @@ def test_gradio_delete_and_restore_conversation_controls(tmp_path, monkeypatch):
 
     monkeypatch.setattr("app.conversations.session_command", fake_session_command)
     monkeypatch.setattr(
-        "app.conversations.workspace_command",
+        "app.workspaces.workspace_command",
         lambda *args: {"general": {"name": "General", "sessions": []}},
     )
 
@@ -821,7 +821,7 @@ def test_session_timestamp_parses_rfc3339_and_sorts_mixed_sessions(tmp_path, mon
         ],
     )
     monkeypatch.setattr(
-        "app.conversations.workspace_command",
+        "app.workspaces.workspace_command",
         lambda *args: {"general": {"name": "General", "sessions": []}},
     )
 

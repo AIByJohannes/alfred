@@ -15,15 +15,28 @@ The Gradio app imports and calls Python wrappers directly; no API proxy is neede
 ## Architecture
 
 The launch entry point is [app.py](app.py). [server.py](server.py) owns launch configuration,
-theme, and stylesheet loading. [workbench.py](workbench.py) assembles the chat and binds
-Gradio events. [settings.py](settings.py) builds the Settings page at `/settings`.
+theme, and stylesheet loading. [navigation.py](navigation.py) and `navigation.js` serve the
+`/settings` route inside the authenticated workbench.
 
-[submission.py](submission.py) owns the prompt and run lifecycle. It builds Gradio updates
-in one place so a status heartbeat can update the banner without replacing the transcript
-or composer. [conversations.py](conversations.py) owns session navigation, workspace
-membership, and drafts. Both use [transcript.py](transcript.py) to render ACP deltas and tool
-activity. [attachments.py](attachments.py) handles uploaded files and audio before
-submission. [presentation.py](presentation.py) renders the workbench's status and artifacts.
+UI layout and event wiring are separated: [workbench_view.py](workbench_view.py) builds the
+chat/sidebar component tree, [settings.py](settings.py) builds the Settings page at `/settings`,
+[workbench_handlers.py](workbench_handlers.py) provides stateless UI callbacks,
+[workbench_events.py](workbench_events.py) binds settings/clarification/conversation events, and
+[workbench.py](workbench.py) wires submission/state sync into `demo`.
+
+Submission and conversation logic are split by concern:
+- [submission_prep.py](submission_prep.py) stages attachments and builds prompt payloads;
+  [submission_state.py](submission_state.py) reduces ACP events into Gradio updates;
+  [submission.py](submission.py) orchestrates async streaming and voice input.
+- [workspaces.py](workspaces.py) owns workspace persistence and CLI sync; [drafts.py](drafts.py)
+  manages per-chat composer drafts; [session_catalog.py](session_catalog.py) discovers, filters,
+  sorts, and exports sessions; [conversations.py](conversations.py) coordinates Gradio
+  conversation state transitions.
+- [transcript_events.py](transcript_events.py), [transcript_backend.py](transcript_backend.py),
+  and [transcript_replay.py](transcript_replay.py) (re-exported via [transcript.py](transcript.py))
+  render live ACP deltas, backend JSONL history, and reconciled local replays.
+- [attachments.py](attachments.py) handles uploaded files and audio before submission;
+  [presentation.py](presentation.py) renders the workbench's status and artifacts.
 
 ## Configuration
 

@@ -96,8 +96,9 @@ def test_native_backend_fork_reopens_in_gradio_without_a_model_request(tmp_path,
     monkeypatch.setattr(
         "app.conversations.session_command", lambda *args: command("session", *args)
     )
+    monkeypatch.setattr("app.workspaces.session_command", lambda *args: command("session", *args))
     monkeypatch.setattr(
-        "app.conversations.workspace_command", lambda *args: command("workspace", *args)
+        "app.workspaces.workspace_command", lambda *args: command("workspace", *args)
     )
     result = _fork_session(messages, [], "general", "source")
     target = result[1]
@@ -231,8 +232,9 @@ def test_native_cross_interface_resume_tool_metadata_rename_and_recoverable_dele
     monkeypatch.setattr(
         "app.conversations.session_command", lambda *args: command("session", *args)
     )
+    monkeypatch.setattr("app.workspaces.session_command", lambda *args: command("session", *args))
     monkeypatch.setattr(
-        "app.conversations.workspace_command", lambda *args: command("workspace", *args)
+        "app.workspaces.workspace_command", lambda *args: command("workspace", *args)
     )
 
     # 1. Gradio lists and reopens the TUI chat with ordered turns & tool metadata.

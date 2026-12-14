@@ -418,13 +418,16 @@ def test_settings_controls_share_uniform_button_and_field_classes():
         if comp.get("props", {}).get("elem_id") == "settings-view"
     )
 
-    def walk_layout(node: dict) -> list[int]:
+    from collections.abc import Mapping
+    from typing import Any
+
+    def walk_layout(node: Mapping[str, Any]) -> list[int]:
         ids: list[int] = [int(node["id"])]
         for child in node.get("children", []):
             ids.extend(walk_layout(child))
         return ids
 
-    def find_layout_node(node: dict, target_id: int) -> dict | None:
+    def find_layout_node(node: Mapping[str, Any], target_id: int) -> Mapping[str, Any] | None:
         if node["id"] == target_id:
             return node
         for child in node.get("children", []):
@@ -491,7 +494,7 @@ def test_starting_screen_uses_native_gradio_components_and_chatgpt_layout(tmp_pa
     _write_session(tmp_path, "20261208T100000Z-start", "Summarize RAG papers\nwith bullets")
     monkeypatch.setattr("app.conversations.session_command", lambda *args: [])
     monkeypatch.setattr(
-        "app.conversations.workspace_command",
+        "app.workspaces.workspace_command",
         lambda *args: {"general": {"name": "General", "sessions": []}},
     )
 
