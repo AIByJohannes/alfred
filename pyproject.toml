@@ -50,7 +50,23 @@ line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "W", "UP"]
+select = ["E", "F", "I", "N", "W", "UP", "C901", "PLR0912", "PLR0915"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-branches = 12
+max-statements = 50
+
+[tool.ruff.lint.per-file-ignores]
+# Function length and complexity limits are enforced on app/ (scripts/common.py and tests/ exempt).
+"scripts/common.py" = ["C901", "PLR0912", "PLR0915"]
+"tests/**/*.py" = ["C901", "PLR0912", "PLR0915"]
+
+[tool.alfred.code-limits]
+max-lines = 350
+paths = ["app"]
 
 [tool.ty.environment]
 python-version = "3.12"

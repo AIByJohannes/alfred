@@ -42,12 +42,16 @@ format:
 format-check:
     uv run --locked --python 3.12 --extra transcribe ruff format --check .
 
+# Check Python source file length limits
+length-check:
+    uv run --locked --python 3.12 --extra transcribe python scripts/check_lengths.py
+
 # Type-check with ty
 typecheck:
     uv run --locked --python 3.12 --extra transcribe ty check
 
-# Run lint, formatting, type checking, and tests
-check: lint format-check typecheck test
+# Run lint, formatting, length checks, type checking, and tests
+check: lint format-check length-check typecheck test
 
 # ── Cleanup ────────────────────────────────────────────
 
