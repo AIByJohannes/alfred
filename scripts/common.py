@@ -480,6 +480,9 @@ async def relay_subprocess(
             append_message(session_dir, "assistant", "Task completed", status="done")
 
 
+_CANCEL_TIMEOUT_SECONDS = 10.0
+
+
 async def relay_acp_subprocess(
     command: list[str],
     *,
@@ -507,6 +510,7 @@ async def relay_acp_subprocess(
     terminal = False
     failed = False
     cancel_sent = False
+    cancel_deadline: float | None = None
     stderr_lines: list[str] = []
 
     def persist(payload: dict[str, Any]) -> dict[str, Any]:
@@ -585,11 +589,18 @@ async def relay_acp_subprocess(
             )
             if not cancel_sent:
                 waiting.add(answer_task)
-            ready, _ = await asyncio.wait(
-                waiting,
-                return_when=asyncio.FIRST_COMPLETED,
-                timeout=10 if cancel_sent else None,
-            )
+            timeout: float | None = None
+            if cancel_sent:
+                assert cancel_deadline is not None
+                timeout = cancel_deadline - asyncio.get_running_loop().time()
+            if timeout is not None and timeout <= 0:
+                ready = set()
+            else:
+                ready, _ = await asyncio.wait(
+                    waiting,
+                    return_when=asyncio.FIRST_COMPLETED,
+                    timeout=timeout,
+                )
             if not ready:
                 # Older/broken binaries may not implement live cancellation.
                 # Terminate the owned process group before releasing the run lock.
@@ -600,8 +611,12 @@ async def relay_acp_subprocess(
                 yield payload
                 break
             if cancel_task in ready and not cancel_sent:
-                await send({"type": "session.cancel"})
+                try:
+                    await send({"type": "session.cancel"})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
                 cancel_sent = True
+                cancel_deadline = asyncio.get_running_loop().time() + _CANCEL_TIMEOUT_SECONDS
                 yield persist(event("state", status="cancelling"))
             if answer_task in ready and not cancel_sent:
                 await send(answer_task.result())
@@ -636,8 +651,6 @@ async def relay_acp_subprocess(
                 if result not in ("completed", "cancelled"):
                     failed = True
                     payload = event("error", message=f"Agent run ended: {result or 'unknown'}")
-                elif cancel_sent:
-                    payload["result"] = "cancelled"
                 terminal = True
                 finish(payload)
             yield persist(payload)

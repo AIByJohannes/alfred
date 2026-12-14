@@ -603,3 +603,117 @@ def test_ensure_session_avoids_backend_session_collision(tmp_path, monkeypatch):
     assert (backend_root / f"20261207T120000Z-{colliding.hex[:8]}.jsonl").read_text(
         encoding="utf-8"
     ) == '{"role":"user","content":"Keep me"}\n'
+
+
+@pytest.mark.asyncio
+async def test_acp_stop_uses_single_deadline_while_subprocess_keeps_streaming(
+    tmp_path, monkeypatch
+):
+    import os
+    import time
+
+    from scripts.common import cancel_run
+
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setattr("scripts.common._CANCEL_TIMEOUT_SECONDS", 0.25)
+    _, session_dir = ensure_session("streaming-stop")
+    pid_file = tmp_path / "child.pid"
+    server = tmp_path / "keep_streaming.py"
+    server.write_text(
+        f"""
+import json, os, sys, time
+from pathlib import Path
+
+Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding="utf-8")
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "prompt.send":
+        print(json.dumps({{"type": "delta", "content": "start"}}), flush=True)
+    elif message["type"] == "session.cancel":
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            print(json.dumps({{"type": "delta", "content": "."}}), flush=True)
+            time.sleep(0.03)
+        print(json.dumps({{"type": "done", "result": "completed"}}), flush=True)
+        break
+""",
+        encoding="utf-8",
+    )
+    stream = relay_acp_subprocess(
+        [sys.executable, str(server)],
+        session_dir=session_dir,
+        request_payload={"prompt": "stream forever"},
+        cwd=str(tmp_path),
+    )
+    first = await anext(stream)
+    assert first["type"] == "delta"
+    assert first["content"] == "start"
+
+    started = time.monotonic()
+    assert cancel_run("streaming-stop")
+    events = await asyncio.wait_for(_collect_events(stream), timeout=1.5)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 1.2
+    assert any(ev.get("type") == "state" and ev.get("status") == "cancelling" for ev in events)
+    assert events[-1]["type"] == "done"
+    assert events[-1]["result"] == "cancelled"
+    assert not cancel_run("streaming-stop")
+
+    child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+
+    messages = [
+        json.loads(line) for line in get_messages_path(session_dir).read_text().splitlines()
+    ]
+    assert messages[-1]["role"] == "assistant"
+    assert messages[-1]["content"].startswith("start")
+    assert messages[-1]["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_acp_stop_preserves_genuine_child_completion_before_deadline(tmp_path, monkeypatch):
+    from scripts.common import cancel_run
+
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setattr("scripts.common._CANCEL_TIMEOUT_SECONDS", 2.0)
+    _, session_dir = ensure_session("completes-after-stop")
+    server = tmp_path / "finish_fast.py"
+    server.write_text(
+        """
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "prompt.send":
+        print(json.dumps({"type": "delta", "content": "partial"}), flush=True)
+    elif message["type"] == "session.cancel":
+        print(json.dumps({"type": "delta", "content": " finished"}), flush=True)
+        print(json.dumps({"type": "done", "result": "completed"}), flush=True)
+    elif message["type"] == "session.close":
+        break
+""",
+        encoding="utf-8",
+    )
+    stream = relay_acp_subprocess(
+        [sys.executable, str(server)],
+        session_dir=session_dir,
+        request_payload={"prompt": "almost done"},
+        cwd=str(tmp_path),
+    )
+    assert (await anext(stream))["content"] == "partial"
+    assert cancel_run("completes-after-stop")
+    events = await asyncio.wait_for(_collect_events(stream), timeout=2.0)
+
+    assert events[-1]["type"] == "done"
+    assert events[-1]["result"] == "completed"
+    result_record = json.loads((session_dir / "result.json").read_text(encoding="utf-8"))
+    assert result_record["result"] == "completed"
+    messages = [
+        json.loads(line) for line in get_messages_path(session_dir).read_text().splitlines()
+    ]
+    assert messages[-1] == {
+        "role": "assistant",
+        "content": "partial finished",
+        "status": "done",
+    }

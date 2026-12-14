@@ -234,6 +234,7 @@ async def _handle_send_stream(
     user_content = "\n\n".join(user_parts)
 
     new_msgs = current_msgs + [{"role": "user", "content": user_content}]
+    turn_start = len(new_msgs)
 
     agent_prompt = prompt_str.strip() or (
         "Inspect and respond to the attached file(s)."
@@ -386,7 +387,7 @@ async def _handle_send_stream(
         await asyncio.gather(next_event, return_exceptions=True)
         await gen.aclose()
 
-    mark_last_assistant(new_msgs, final_status)
+    mark_last_assistant(new_msgs, final_status, start=turn_start)
     choices, val = _build_history_choices(new_sid, workspace_id)
     yield _submission_update(
         messages=new_msgs,

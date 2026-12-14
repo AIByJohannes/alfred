@@ -827,3 +827,66 @@ def test_session_timestamp_parses_rfc3339_and_sorts_mixed_sessions(tmp_path, mon
 
     sessions = get_sessions("general")
     assert [s["id"] for s in sessions] == ["tui-newer", "20261205T100000Z-older"]
+
+
+def test_loading_history_preserves_cancelled_partial_reply(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.conversations import _load_session_into_state
+    from app.transcript import replay_local_messages
+
+    session_dir = _write_session(tmp_path, "20261211T105600Z-cancelled", "Explain this")
+    (session_dir / "messages.ndjson").write_text(
+        json.dumps({"role": "user", "content": "Explain this"})
+        + "\n"
+        + json.dumps({"role": "assistant", "content": "Partial answer", "status": "cancelled"})
+        + "\n",
+        encoding="utf-8",
+    )
+    events = [
+        {"type": "meta", "session_id": "20261211T105600Z-cancelled", "backend": "alfred-cli"},
+        {"type": "delta", "content": "Partial "},
+        {"type": "delta", "content": "answer"},
+        {"type": "done", "result": "cancelled"},
+    ]
+    (session_dir / "events.ndjson").write_text(
+        "\n".join(json.dumps(ev) for ev in events) + "\n",
+        encoding="utf-8",
+    )
+
+    messages, *_rest = _load_session_into_state("20261211T105600Z-cancelled", "general")
+
+    assert messages == [
+        {"role": "user", "content": "Explain this", "status": None},
+        {"role": "assistant", "content": "Partial answer", "status": "cancelled"},
+    ]
+
+    # Also verify replay when a session only recorded events (no messages.ndjson entries)
+    # and when turn 1 completed before turn 2 was cancelled.
+    legacy = replay_local_messages(session_dir, {"prompt": "Explain this"}, events, [])
+    assert legacy[-1] == {"role": "assistant", "content": "Partial answer", "status": "cancelled"}
+
+    two_turn_events = [
+        {"type": "meta", "session_id": "20261211T105600Z-cancelled"},
+        {"type": "delta", "content": "First answer"},
+        {"type": "done", "result": "completed"},
+        {"type": "meta", "session_id": "20261211T105600Z-cancelled"},
+        {"type": "delta", "content": "Second partial"},
+        {"type": "done", "result": "cancelled"},
+    ]
+    two_turn = replay_local_messages(
+        session_dir,
+        {"prompt": "First"},
+        two_turn_events,
+        [
+            {"role": "user", "content": "First"},
+            {"role": "assistant", "content": "First answer", "status": "done"},
+            {"role": "user", "content": "Second"},
+            {"role": "assistant", "content": "Second partial", "status": "cancelled"},
+        ],
+    )
+    assert [(m["role"], m["content"], m["status"]) for m in two_turn] == [
+        ("user", "First", None),
+        ("assistant", "First answer", "done"),
+        ("user", "Second", None),
+        ("assistant", "Second partial", "cancelled"),
+    ]

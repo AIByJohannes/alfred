@@ -356,12 +356,22 @@ def merge_backend_and_local_messages(
     return merged
 
 
+def _terminal_status(events: list[dict]) -> str:
+    if any(ev.get("type") == "error" for ev in events):
+        return "error"
+    for ev in reversed(events):
+        if ev.get("type") == "done":
+            outcome = str(ev.get("result", ""))
+            return {"completed": "done", "cancelled": "cancelled"}.get(outcome, "error")
+    return "done"
+
+
 def replay_local_messages(
     session_dir: Path, meta: dict, events: list[dict], messages_list: list[dict]
 ) -> list[dict]:
     """Render a saved ACP turn or fall back to older workbench records."""
     new_msgs: list[dict] = []
-    run_failed = any(ev.get("type") == "error" for ev in events)
+    run_status = _terminal_status(events)
 
     def history_message(msg: dict) -> dict | None:
         refs: list[str] = []
@@ -431,13 +441,13 @@ def replay_local_messages(
                     had_delta |= ev.get("type") == "delta" and updated is not new_msgs
                     new_msgs = updated
 
-                segment_failed = any(ev.get("type") == "error" for ev in segment)
+                segment_status = _terminal_status(segment)
                 if not had_delta and index < len(assistants):
                     assistant_message = history_message(assistants[index])
                     if assistant_message:
-                        assistant_message["status"] = "error" if segment_failed else "done"
+                        assistant_message["status"] = segment_status
                         new_msgs.append(assistant_message)
-                mark_last_assistant(new_msgs, "error" if segment_failed else "done", segment_start)
+                mark_last_assistant(new_msgs, segment_status, segment_start)
         else:
             for msg in messages_list:
                 message = history_message(msg)
@@ -452,7 +462,7 @@ def replay_local_messages(
                         {
                             "role": "assistant",
                             "content": assistant_content,
-                            "status": "error" if run_failed else "done",
+                            "status": run_status,
                         }
                     )
             new_msgs.extend(_tool_messages_from_events(events))
@@ -479,7 +489,7 @@ def replay_local_messages(
                 {
                     "role": "assistant",
                     "content": assistant_content,
-                    "status": "error" if run_failed else "done",
+                    "status": run_status,
                 }
             )
         new_msgs = _insert_tool_activity(new_msgs, _tool_messages_from_events(events))

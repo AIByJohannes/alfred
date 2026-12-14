@@ -675,3 +675,74 @@ async def test_send_stages_text_and_generic_files_into_workspace(tmp_path, monke
     assert len(staged_notes) == 1
     assert str(staged_notes[0]) in captured[1]["prompt"]
     assert "Compare these" in captured[1]["prompt"]
+
+
+async def test_stopping_second_turn_before_assistant_delta_keeps_first_reply_done(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path))
+    from app.submission import _handle_send_stream
+
+    turns = iter(
+        [
+            [
+                {"type": "meta", "session_id": "s-two-turn", "backend": "alfred-cli"},
+                {"type": "delta", "content": "First reply"},
+                {"type": "done", "result": "completed"},
+            ],
+            [
+                {"type": "meta", "session_id": "s-two-turn", "backend": "alfred-cli"},
+                {"type": "done", "result": "cancelled"},
+            ],
+        ]
+    )
+
+    async def fake_stream(prompt, **kwargs):
+        for item in next(turns):
+            yield item
+
+    monkeypatch.setattr("app.submission.stream_filesystem_agent", fake_stream)
+
+    turn1 = [
+        item
+        async for item in _handle_send_stream(
+            "First question",
+            [],
+            None,
+            None,
+            "auto",
+            [],
+            None,
+            None,
+            "general",
+        )
+    ]
+    turn1_msgs = turn1[-1][0]
+    turn1_sid = turn1[-1][5]
+    assert turn1[-1][3] == "done"
+    assert turn1_msgs == [
+        {"role": "user", "content": "First question"},
+        {"role": "assistant", "content": "First reply", "status": "done"},
+    ]
+
+    turn2 = [
+        item
+        async for item in _handle_send_stream(
+            "Second question",
+            turn1_msgs,
+            None,
+            None,
+            "auto",
+            [],
+            turn1_sid,
+            "alfred-cli",
+            "general",
+        )
+    ]
+    turn2_msgs = turn2[-1][0]
+    assert turn2[-1][3] == "cancelled"
+    assert turn2_msgs == [
+        {"role": "user", "content": "First question"},
+        {"role": "assistant", "content": "First reply", "status": "done"},
+        {"role": "user", "content": "Second question"},
+    ]
