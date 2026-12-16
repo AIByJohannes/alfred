@@ -236,7 +236,22 @@ async def _handle_send_stream(
             prompt_str = combine_transcript(prompt_str, transcript)
         attached_files = other_files
 
-    prepared = prepare_attachments(attached_files, img_b64, resolve_effective_cwd(cwd_val))
+    try:
+        effective_cwd = resolve_effective_cwd(cwd_val)
+    except PermissionError as error:
+        yield _state_snapshot_update(
+            status="error",
+            detail=str(error),
+            current_msgs=current_msgs,
+            current_artifacts=current_artifacts,
+            current_sid=current_sid,
+            current_res=current_res,
+            workspace_id=workspace_id,
+            prompt=gr.update(),
+        )
+        return
+
+    prepared = prepare_attachments(attached_files, img_b64, effective_cwd)
     if prepared.unreadable_count:
         yield _state_snapshot_update(
             status="error",

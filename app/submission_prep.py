@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.attachments import file_to_image, is_image_attachment, stage_workspace_file
-from scripts.common import get_default_cwd
+from scripts.sandbox import resolve_sandbox_cwd
 
 
 @dataclass
@@ -22,8 +22,7 @@ def combine_transcript(prompt_str: str, transcript: str) -> str:
 
 
 def resolve_effective_cwd(cwd_val: str | None) -> Path:
-    stripped = (cwd_val or "").strip()
-    return Path(stripped).expanduser() if stripped else get_default_cwd()
+    return resolve_sandbox_cwd(cwd_val)
 
 
 def prepare_attachments(

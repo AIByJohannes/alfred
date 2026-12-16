@@ -489,6 +489,7 @@ async def relay_acp_subprocess(
     session_dir: Path,
     request_payload: dict[str, Any],
     cwd: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Keep ACP stdin open for Stop and require a terminal event on every turn."""
     session_id = session_dir.name
@@ -551,6 +552,7 @@ async def relay_acp_subprocess(
             stderr=asyncio.subprocess.PIPE,
             start_new_session=os.name == "posix",
             limit=16 * 1024 * 1024,
+            env=env,
         )
         assert process.stdin is not None and process.stdout is not None
         assert process.stderr is not None

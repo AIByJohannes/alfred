@@ -9,6 +9,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from scripts.sandbox import is_allowed_attachment_source
+
 
 def parse_prompt_payload(payload: Any) -> tuple[str, list]:
     """Accept a plain string (legacy Textbox) or a MultimodalTextbox dict."""
@@ -67,7 +69,7 @@ def _attachment_mime_type(entry: Any, path: Path) -> str:
 def stage_workspace_file(entry: Any, workspace_cwd: Path, batch_id: str) -> dict[str, Any] | None:
     """Copy a non-image/non-audio attachment into the agent's workspace attachments dir."""
     source = attachment_path(entry)
-    if source is None or not source.is_file():
+    if source is None or not source.is_file() or not is_allowed_attachment_source(source):
         return None
     name = _attachment_display_name(entry, fallback=source.name or "attachment.txt")
     mime_type = _attachment_mime_type(entry, source)
@@ -78,6 +80,7 @@ def stage_workspace_file(entry: Any, workspace_cwd: Path, batch_id: str) -> dict
         batch_dir.mkdir(parents=True, exist_ok=True)
         if os.name == "posix":
             os.chmod(batch_dir, 0o700)
+        resolved_batch = batch_dir.resolve()
         dest = batch_dir / name
         counter = 1
         stem = dest.stem
@@ -85,6 +88,8 @@ def stage_workspace_file(entry: Any, workspace_cwd: Path, batch_id: str) -> dict
         while dest.exists():
             dest = batch_dir / f"{stem}_{counter}{suffix}"
             counter += 1
+        if not dest.resolve(strict=False).is_relative_to(resolved_batch):
+            return None
         shutil.copy2(source, dest)
         if os.name == "posix":
             os.chmod(dest, 0o600)
@@ -102,7 +107,7 @@ def stage_workspace_file(entry: Any, workspace_cwd: Path, batch_id: str) -> dict
 def file_to_image(entry: Any) -> dict[str, str] | None:
     """Read an uploaded image into the ACP attachment shape."""
     path = attachment_path(entry)
-    if path is None:
+    if path is None or not is_allowed_attachment_source(path):
         return None
     media_type = IMAGE_MIME_TYPES.get(path.suffix.lower())
     if media_type is None:
@@ -166,7 +171,7 @@ async def transcribe_audio_entries(entries: list[Any]) -> tuple[str, str | None]
         loop = asyncio.get_running_loop()
         for entry in entries:
             path = attachment_path(entry)
-            if path is None or not path.exists():
+            if path is None or not path.exists() or not is_allowed_attachment_source(path):
                 return "", "Recorded audio file could not be read."
             audio_bytes = path.read_bytes()
             filename = path.name or "speech.webm"

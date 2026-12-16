@@ -5,6 +5,12 @@ from dataclasses import dataclass
 import gradio as gr
 
 from scripts.common import get_default_cwd
+from scripts.sandbox import get_sandbox_config
+
+
+def _cwd_placeholder() -> str:
+    sandbox = get_sandbox_config()
+    return str(sandbox.root) if sandbox.enabled else str(get_default_cwd())
 
 
 @dataclass
@@ -47,7 +53,7 @@ def build_settings_view() -> SettingsView:
                 with gr.Row(elem_classes=["settings-grid-row"]):
                     cwd = gr.Textbox(
                         label="Working Directory (optional)",
-                        placeholder=str(get_default_cwd()),
+                        placeholder=_cwd_placeholder(),
                         min_width=0,
                         elem_classes=["agent-settings-card", "settings-field"],
                     )
