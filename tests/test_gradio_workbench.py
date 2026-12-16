@@ -570,3 +570,32 @@ def test_launch_config_supports_tls_and_validates_pairs(tmp_path, monkeypatch):
     monkeypatch.setenv("ALFRED_WEB_SSL_VERIFY", "maybe")
     with pytest.raises(ValueError, match="boolean"):
         get_launch_config()
+
+
+def test_microphone_selection_lives_in_settings_and_head_injects_device_bridge():
+    from app.app import demo
+    from app.server import _build_head
+
+    head = _build_head()
+    assert "alfred.microphoneDeviceId" in head
+    assert "alfredEnumerateDevices" in head
+    assert "alfredGetUserMedia" in head
+    assert "window.alfredMicrophone" in head
+
+    mic_comp = next(
+        (
+            comp
+            for comp in demo.config["components"]
+            if comp.get("props", {}).get("elem_id") == "microphone-settings"
+        ),
+        None,
+    )
+    assert mic_comp is not None
+    html_val = mic_comp["props"]["value"]
+    assert 'id="alfred-mic-select"' in html_val
+    assert 'id="alfred-mic-refresh"' in html_val
+    assert "System default microphone" in html_val
+
+    css = load_styles()
+    for selector in (".alfred-mic-select", ".alfred-mic-refresh-btn", ".alfred-mic-status"):
+        assert selector in css

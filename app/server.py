@@ -219,7 +219,8 @@ def load_styles() -> str:
 def _build_head() -> str:
     navigation = Path(__file__).with_name("navigation.js").read_text(encoding="utf-8")
     navigation = navigation.replace("__ALFRED_SETTINGS_PATH__", SETTINGS_PATH)
-    return f"<script>{navigation}</script>\n{_FORCE_DARK_HEAD}"
+    microphone = Path(__file__).with_name("microphone.js").read_text(encoding="utf-8")
+    return f"<script>{navigation}</script>\n<script>{microphone}</script>\n{_FORCE_DARK_HEAD}"
 
 
 def serve(demo: gr.Blocks) -> None:

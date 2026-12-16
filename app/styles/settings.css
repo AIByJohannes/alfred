@@ -302,3 +302,82 @@
   border-radius: 10px !important;
   overflow: hidden !important;
 }
+
+/* Browser microphone selection in Settings */
+.settings-section .settings-html-control {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+
+.alfred-mic-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.alfred-mic-label {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  line-height: 1.25;
+}
+
+.alfred-mic-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.alfred-mic-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 38px;
+  padding: 0 0.75rem;
+  background: var(--input-bg);
+  border: 1px solid rgba(171, 178, 191, 0.18);
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 0.85rem;
+  line-height: 1.35;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.alfred-mic-select:hover {
+  border-color: rgba(171, 178, 191, 0.3);
+}
+
+.alfred-mic-select:focus {
+  background: #323842;
+  border-color: rgba(97, 175, 239, 0.6);
+  box-shadow: 0 0 0 2px rgba(97, 175, 239, 0.2);
+  outline: none;
+}
+
+.alfred-mic-refresh-btn {
+  flex: 0 0 auto;
+  height: 38px;
+  min-width: 96px;
+  padding: 0 0.95rem;
+  background: #323842;
+  color: #d7dae0;
+  border: 1px solid rgba(171, 178, 191, 0.18);
+  border-radius: 10px;
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.alfred-mic-refresh-btn:hover {
+  background: #3a414e;
+  border-color: rgba(171, 178, 191, 0.3);
+  color: #e6eaf2;
+}
+
+.alfred-mic-status {
+  margin: 0.1rem 0 0 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}

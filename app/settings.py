@@ -7,6 +7,21 @@ import gradio as gr
 from scripts.common import get_default_cwd
 from scripts.sandbox import get_sandbox_config
 
+_MICROPHONE_SETTINGS_HTML = """
+<div class="alfred-mic-settings">
+  <label class="alfred-mic-label" for="alfred-mic-select">Microphone</label>
+  <div class="alfred-mic-row">
+    <select id="alfred-mic-select" class="alfred-mic-select" aria-label="Microphone">
+      <option value="">System default microphone</option>
+    </select>
+    <button type="button" id="alfred-mic-refresh" class="alfred-mic-refresh-btn">Refresh</button>
+  </div>
+  <p id="alfred-mic-status" class="alfred-mic-status">
+    Chat uses the system default microphone.
+  </p>
+</div>
+"""
+
 
 def _cwd_placeholder() -> str:
     sandbox = get_sandbox_config()
@@ -64,6 +79,14 @@ def build_settings_view() -> SettingsView:
                         min_width=0,
                         elem_classes=["agent-settings-card", "settings-field"],
                     )
+
+            with gr.Column(elem_classes=["settings-section"]):
+                gr.Markdown("### Audio & voice", elem_classes=["settings-section-heading"])
+                gr.HTML(
+                    value=_MICROPHONE_SETTINGS_HTML,
+                    elem_id="microphone-settings",
+                    elem_classes=["settings-html-control"],
+                )
 
             with gr.Column(elem_classes=["settings-section"]):
                 gr.Markdown("### Workspaces", elem_classes=["settings-section-heading"])
