@@ -1,4 +1,4 @@
-/* ── Settings page ─────────────────── */
+/* ── Settings page (aligned with Alfred Android Material cards) ── */
 
 .settings-page-wrapper {
   flex: 1 1 auto !important;
@@ -6,20 +6,114 @@
   overflow-y: auto !important;
   display: flex !important;
   flex-direction: column !important;
-  gap: 1rem !important;
+  gap: 0.85rem !important;
   width: 100% !important;
-  max-width: 820px !important;
+  max-width: 720px !important;
   margin: 0 auto !important;
-  padding: 1.25rem 1.25rem 2rem !important;
+  padding: 1.15rem 1.15rem 2.25rem !important;
 }
 
 .settings-section {
   flex: 0 0 auto !important;
-  background: var(--bg-secondary) !important;
-  border: 1px solid var(--panel-border) !important;
-  border-radius: var(--radius) !important;
+  background: #2f3138 !important;
+  border: 1px solid rgba(220, 223, 228, 0.08) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.24) !important;
   padding: 1.1rem 1.2rem !important;
-  gap: 0.9rem !important;
+  gap: 0.85rem !important;
+}
+
+.settings-card-header-host {
+  margin: 0 !important;
+}
+
+.settings-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.settings-card-header-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.settings-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  margin-top: 1px;
+  color: var(--accent) !important;
+}
+
+.settings-card-icon svg {
+  width: 22px;
+  height: 22px;
+  stroke: var(--accent) !important;
+}
+
+.settings-card-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.65rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.settings-card-title {
+  margin: 0 !important;
+  font-size: 1rem !important;
+  font-weight: 600 !important;
+  color: #dcdfe4 !important;
+  line-height: 1.35 !important;
+}
+
+.settings-card-description {
+  margin: 0 !important;
+  font-size: 0.83rem !important;
+  line-height: 1.45 !important;
+  color: var(--text-muted) !important;
+}
+
+.settings-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0.15rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1.2;
+  border: 1px solid transparent;
+}
+
+.settings-chip--ok {
+  color: #98c379;
+  background: rgba(152, 195, 121, 0.14);
+  border-color: rgba(152, 195, 121, 0.32);
+}
+
+.settings-chip--info {
+  color: #61afef;
+  background: rgba(97, 175, 239, 0.14);
+  border-color: rgba(97, 175, 239, 0.32);
+}
+
+.settings-chip--error {
+  color: #e06c75;
+  background: rgba(224, 108, 117, 0.14);
+  border-color: rgba(224, 108, 117, 0.34);
+}
+
+.settings-chip--neutral {
+  color: #abb2bf;
+  background: rgba(171, 178, 191, 0.12);
+  border-color: rgba(171, 178, 191, 0.24);
 }
 
 .settings-section .form {
@@ -283,6 +377,21 @@
 .settings-section .settings-inline-btn-md > a,
 .settings-section .settings-inline-btn-md button {
   min-width: 172px !important;
+}
+
+.settings-section button.settings-btn-primary,
+.settings-section .settings-btn-primary button {
+  background: var(--accent) !important;
+  color: #181a1f !important;
+  border-color: transparent !important;
+  font-weight: 600 !important;
+}
+
+.settings-section button.settings-btn-primary:hover,
+.settings-section .settings-btn-primary button:hover {
+  background: #74baf2 !important;
+  color: #181a1f !important;
+  border-color: transparent !important;
 }
 
 .settings-section button.settings-btn-danger,

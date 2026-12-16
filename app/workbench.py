@@ -30,6 +30,7 @@ def _wire_submission_events(view: WorkbenchView) -> None:
         view.session_id,
         view.resolved_backend,
         view.workspace_selector,
+        view.settings.language_model,
     ]
     send_outputs = [
         view.messages,

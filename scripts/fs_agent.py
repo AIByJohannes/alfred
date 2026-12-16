@@ -28,6 +28,7 @@ async def stream_filesystem_agent(
     backend: FsAgentBackend = FS_AGENT_BACKEND_AUTO,
     images: list[dict[str, str]] | None = None,
     workspace_id: str = "general",
+    model: str | None = None,
 ) -> AsyncGenerator[dict[str, object], None]:
     selected_backend, binary = select_fs_agent_backend(backend)
     session_id, session_dir = ensure_session(session_id)
@@ -80,6 +81,8 @@ async def stream_filesystem_agent(
     }
     if images:
         request_payload["images"] = images
+    if model and model.strip():
+        request_payload["model"] = model.strip()
     async with aclosing(
         relay_acp_subprocess(
             command,

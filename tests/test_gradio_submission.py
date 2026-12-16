@@ -348,7 +348,18 @@ async def test_prompt_change_without_audio_preserves_composer_and_allows_submit(
     ):
         chunks = await run_generator_fn(
             voice_fn,
-            [prompt_payload, None, None, "", "auto", None, None, None, "general"],
+            [
+                prompt_payload,
+                None,
+                None,
+                "",
+                "auto",
+                None,
+                None,
+                None,
+                "general",
+                "z-ai/glm-5.3-flash",
+            ],
             event_id=f"change-{idx}",
         )
         assert len(chunks) == 2
@@ -387,6 +398,7 @@ async def test_prompt_change_without_audio_preserves_composer_and_allows_submit(
             None,
             None,
             "general",
+            "z-ai/glm-5.3-flash",
         ],
         event_id="submit-1",
     )
@@ -927,3 +939,60 @@ def test_show_question_toggles_choices_and_custom_submit_is_wired(monkeypatch):
     ]
     triggers = {trigger for dep in answer_deps for _, trigger in dep["targets"]}
     assert {"click", "submit"} <= triggers
+
+
+async def test_selected_language_model_forwards_to_acp_session_start(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setenv("ALFRED_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path / "runtime"))
+
+    fake_cli = tmp_path / "fake-model-alfred"
+    fake_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "if len(sys.argv) < 2 or sys.argv[1] != 'acp':\n"
+        "    sys.exit(1)\n"
+        "chosen_model = None\n"
+        "for raw in sys.stdin:\n"
+        "    msg = json.loads(raw)\n"
+        "    t = msg.get('type')\n"
+        "    if t == 'session.start':\n"
+        "        chosen_model = msg.get('model')\n"
+        "        print(json.dumps({'type': 'meta', 'session_id': msg['session_id'], "
+        "'cwd': msg.get('cwd', '/tmp'), 'backend': 'alfred-cli', 'transport': 'acp', "
+        "'version': '1'}), flush=True)\n"
+        "    elif t == 'prompt.send':\n"
+        "        print(json.dumps({'type': 'delta', 'content': f'model={chosen_model}'}), "
+        "flush=True)\n"
+        "        print(json.dumps({'type': 'done', 'result': 'completed'}), flush=True)\n"
+        "    elif t == 'session.close':\n"
+        "        break\n",
+        encoding="utf-8",
+    )
+    fake_cli.chmod(0o755)
+    monkeypatch.setenv("ALFRED_CLI_BIN", str(fake_cli))
+
+    from app.submission import _handle_send_stream
+
+    outputs = [
+        item
+        async for item in _handle_send_stream(
+            "Check model",
+            [],
+            None,
+            str(tmp_path),
+            "auto",
+            [],
+            "model-forward-test",
+            None,
+            "general",
+            "openai/gpt-6-luna",
+        )
+    ]
+
+    assert outputs[-1][3] == "done"
+    assert any(
+        m.get("role") == "assistant" and "model=openai/gpt-6-luna" in str(m.get("content", ""))
+        for m in outputs[-1][0]
+    )

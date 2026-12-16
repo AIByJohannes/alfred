@@ -569,14 +569,15 @@ async def relay_acp_subprocess(
             await process.stdin.drain()
 
         stderr_task = asyncio.create_task(collect_stderr())
-        await send(
-            {
-                "type": "session.start",
-                "session_id": session_id,
-                "cwd": effective_cwd,
-                "workspace_id": request_payload.get("workspace_id", "general"),
-            }
-        )
+        start_message: dict[str, Any] = {
+            "type": "session.start",
+            "session_id": session_id,
+            "cwd": effective_cwd,
+            "workspace_id": request_payload.get("workspace_id", "general"),
+        }
+        if request_payload.get("model"):
+            start_message["model"] = request_payload["model"]
+        await send(start_message)
         prompt_message = {"type": "prompt.send", "prompt": prompt}
         if request_payload.get("images"):
             prompt_message["images"] = request_payload["images"]

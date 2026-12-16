@@ -3,10 +3,11 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from app.attachments import file_to_image, is_image_attachment, stage_workspace_file
+from models import FsAgentBackend
 from scripts.sandbox import resolve_sandbox_cwd
 
 
@@ -115,3 +116,25 @@ def build_agent_prompt(
             f"{transcript}\n</conversation>\n\nFinal user message: {agent_prompt}"
         )
     return agent_prompt
+
+
+def build_stream_kwargs(
+    *,
+    cwd_val: str | None,
+    session_id: str,
+    backend_val: str,
+    images: list[dict[str, str]],
+    workspace_id: str,
+    model_val: str | None,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "cwd": cwd_val or None,
+        "session_id": session_id,
+        "backend": cast(FsAgentBackend, backend_val),
+        "images": images or None,
+        "workspace_id": workspace_id,
+    }
+    selected_model = (model_val or "").strip()
+    if selected_model:
+        kwargs["model"] = selected_model
+    return kwargs
