@@ -746,3 +746,184 @@ async def test_stopping_second_turn_before_assistant_delta_keeps_first_reply_don
         {"role": "assistant", "content": "First reply", "status": "done"},
         {"role": "user", "content": "Second question"},
     ]
+
+
+async def test_question_before_tool_request_keeps_waiting_status_and_resumes_after_answer(
+    tmp_path, monkeypatch
+):
+    """Regression: alfred acp emits `question` before `tool_request(ask_user)`."""
+    import sys
+
+    monkeypatch.setenv("ALFRED_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path / "runtime"))
+
+    fake_cli = tmp_path / "fake-alfred"
+    fake_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "if len(sys.argv) < 2 or sys.argv[1] != 'acp':\n"
+        "    sys.exit(1)\n"
+        "for raw in sys.stdin:\n"
+        "    line = raw.strip()\n"
+        "    if not line:\n"
+        "        continue\n"
+        "    msg = json.loads(line)\n"
+        "    t = msg.get('type')\n"
+        "    if t == 'session.start':\n"
+        "        print(json.dumps({'type': 'meta', 'session_id': msg['session_id'], "
+        "'cwd': msg.get('cwd', '/tmp'), 'backend': 'alfred-cli', 'transport': 'acp', "
+        "'version': '1'}), flush=True)\n"
+        "    elif t == 'prompt.send':\n"
+        "        print(json.dumps({'type': 'question', 'question_id': 'q-1', "
+        "'question': 'Which city?', 'choices': []}), flush=True)\n"
+        "        print(json.dumps({'type': 'tool_request', 'name': 'ask_user', "
+        "'arguments': {'question': 'Which city?'}}), flush=True)\n"
+        "    elif t == 'question.answer':\n"
+        "        ans = msg.get('answer')\n"
+        "        print(json.dumps({'type': 'tool_result', 'name': 'ask_user', "
+        "'output': json.dumps({'question_id': msg['question_id'], 'cancelled': ans is None, "
+        "'answer': ans}), 'is_error': False}), flush=True)\n"
+        "        print(json.dumps({'type': 'delta', 'content': f'Weather in {ans}: sunny!'}), "
+        "flush=True)\n"
+        "        print(json.dumps({'type': 'done', 'result': 'completed'}), flush=True)\n"
+        "    elif t == 'session.close':\n"
+        "        break\n",
+        encoding="utf-8",
+    )
+    fake_cli.chmod(0o755)
+    monkeypatch.setenv("ALFRED_CLI_BIN", str(fake_cli))
+
+    from app.submission import _handle_send_stream
+    from app.workbench_handlers import answer_question_action, show_question
+
+    stream = _handle_send_stream(
+        "What is the weather?",
+        [],
+        None,
+        str(tmp_path),
+        "auto",
+        [],
+        "ask-user-order-test",
+        None,
+        "general",
+    )
+
+    seen_tool_request = False
+    answered = False
+    final_output = None
+
+    async for update in stream:
+        final_output = update
+        msgs, _, _, status, detail, *_ = update
+        if isinstance(msgs, list) and any(
+            m.get("kind") == "tool" and "ask_user" in str(m.get("content", "")) for m in msgs
+        ):
+            if not answered:
+                seen_tool_request = True
+                assert status == "waiting"
+                assert detail == "Alfred needs your answer."
+                panel, q_text, choices_upd, custom_upd, qid = show_question(
+                    "ask-user-order-test", status
+                )
+                assert panel["visible"] is True
+                assert q_text == "Which city?"
+                assert choices_upd["visible"] is False
+                assert custom_upd["label"] == "Your answer"
+                assert qid == "q-1"
+
+                hide_panel = answer_question_action("ask-user-order-test", qid, None, "Berlin")
+                assert hide_panel["visible"] is False
+                answered = True
+
+    assert seen_tool_request is True
+    assert answered is True
+    assert final_output is not None
+    assert final_output[3] == "done"
+    assert any(
+        m.get("role") == "assistant" and "Weather in Berlin: sunny!" in str(m.get("content", ""))
+        for m in final_output[0]
+    )
+
+
+def test_parallel_tool_events_do_not_clobber_pending_question():
+    from app.submission_state import StreamRunState, apply_non_delta_event
+
+    state = StreamRunState(messages=[], artifacts=[], session_id="s-q", backend="alfred-cli")
+
+    def noop_reg(_w: str, _s: str) -> None:
+        pass
+
+    def noop_hist(_s: str | None, _w: str | None):
+        return [], None
+
+    q_upd = apply_non_delta_event(
+        state,
+        {"type": "question", "question_id": "q1", "question": "Pick one", "choices": ["A", "B"]},
+        "general",
+        register_session=noop_reg,
+        build_history=noop_hist,
+    )
+    assert q_upd is not None and q_upd[3] == "waiting"
+    assert state.awaiting_question is True
+
+    # Interleaved tool_request for ask_user and another tool result keep status="waiting"
+    tr_upd = apply_non_delta_event(
+        state,
+        {"type": "tool_request", "name": "ask_user", "arguments": {"question": "Pick one"}},
+        "general",
+        register_session=noop_reg,
+        build_history=noop_hist,
+    )
+    assert tr_upd is not None and tr_upd[3] == "waiting"
+    assert tr_upd[4] == "Alfred needs your answer."
+
+    other_res = apply_non_delta_event(
+        state,
+        {"type": "tool_result", "name": "Read", "output": "ok", "is_error": False},
+        "general",
+        register_session=noop_reg,
+        build_history=noop_hist,
+    )
+    assert other_res is not None and other_res[3] == "waiting"
+    assert state.awaiting_question is True
+
+    # Only ask_user tool_result clears awaiting_question and returns to running
+    ask_res = apply_non_delta_event(
+        state,
+        {"type": "tool_result", "name": "ask_user", "output": '{"answer":"A"}', "is_error": False},
+        "general",
+        register_session=noop_reg,
+        build_history=noop_hist,
+    )
+    assert ask_res is not None and ask_res[3] == "running"
+    assert state.awaiting_question is False
+
+
+def test_show_question_toggles_choices_and_custom_submit_is_wired(monkeypatch):
+    from app.app import demo
+    from app.workbench_handlers import show_question
+
+    monkeypatch.setattr(
+        "app.workbench_handlers.pending_question",
+        lambda sid: (
+            {"question_id": "q2", "question": "Choose?", "choices": ["One", "Two"]}
+            if sid == "s-choices"
+            else None
+        ),
+    )
+
+    panel, text, choices_upd, custom_upd, qid = show_question("s-choices", "waiting")
+    assert panel["visible"] is True
+    assert text == "Choose?"
+    assert choices_upd["visible"] is True
+    assert choices_upd["choices"] == ["One", "Two"]
+    assert custom_upd["label"] == "Or write your own answer"
+    assert qid == "q2"
+
+    answer_deps = [
+        dep
+        for dep in demo.config["dependencies"]
+        if getattr(demo.fns[dep["id"]].fn, "__name__", "") == "answer_question_action"
+    ]
+    triggers = {trigger for dep in answer_deps for _, trigger in dep["targets"]}
+    assert {"click", "submit"} <= triggers

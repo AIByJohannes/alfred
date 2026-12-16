@@ -61,6 +61,7 @@ class StreamRunState:
     final_status: str = "error"
     final_message: str = "Agent stream ended without a terminal result."
     last_delta_flush: float | None = None
+    awaiting_question: bool = False
 
 
 def apply_delta_event(state: StreamRunState, event: dict) -> tuple[Any, ...] | None:
@@ -73,6 +74,22 @@ def apply_delta_event(state: StreamRunState, event: dict) -> tuple[Any, ...] | N
         state.last_delta_flush = now
         return submission_update(visible_messages=state.messages)
     return None
+
+
+def _apply_tool_event(state: StreamRunState, event: dict, event_type: str) -> tuple[Any, ...]:
+    state.messages = apply_transcript_event(state.messages, event)
+    tool_name = event.get("name", "tool")
+    if event_type == "tool_result" and tool_name == "ask_user":
+        state.awaiting_question = False
+    if state.awaiting_question:
+        return submission_update(messages=state.messages, status="waiting", detail=state.detail)
+    if event_type == "tool_request":
+        state.detail = f"Running {tool_name}..."
+    elif state.messages[-1]["status"] == "error":
+        state.detail = f"{tool_name} failed; Alfred is continuing..."
+    else:
+        state.detail = WORKING_DETAIL
+    return submission_update(messages=state.messages, status="running", detail=state.detail)
 
 
 def apply_non_delta_event(
@@ -98,18 +115,11 @@ def apply_non_delta_event(
             history=gr.update(choices=choices, value=val),
         )
     if et in {"question", "question_error"}:
+        state.awaiting_question = True
         state.detail = event.get("message") or "Alfred needs your answer."
         return submission_update(messages=state.messages, status="waiting", detail=state.detail)
     if et in {"tool_request", "tool_result"}:
-        state.messages = apply_transcript_event(state.messages, event)
-        tool_name = event.get("name", "tool")
-        if et == "tool_request":
-            state.detail = f"Running {tool_name}..."
-        elif state.messages[-1]["status"] == "error":
-            state.detail = f"{tool_name} failed; Alfred is continuing..."
-        else:
-            state.detail = WORKING_DETAIL
-        return submission_update(messages=state.messages, status="running", detail=state.detail)
+        return _apply_tool_event(state, event, et)
     if et == "artifact":
         state.artifacts = state.artifacts + [event]
         return submission_update(messages=state.messages, artifacts=state.artifacts)
