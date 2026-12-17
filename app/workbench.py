@@ -1,5 +1,8 @@
 """Compose the Gradio workbench and connect its UI events."""
 
+import os
+import tempfile
+
 import gradio as gr
 
 from app.presentation import _render_artifacts, _render_status
@@ -17,6 +20,7 @@ from app.workbench_handlers import (
     stop_run,
 )
 from app.workbench_view import WorkbenchView, build_workbench_view
+from scripts.sandbox import get_sandbox_config
 
 
 def _wire_submission_events(view: WorkbenchView) -> None:
@@ -154,5 +158,9 @@ def build_demo() -> gr.Blocks:
     assert isinstance(blocks, gr.Blocks)
     return blocks
 
+
+# Keep Gradio's automatically served cache separate from other local apps.
+if get_sandbox_config().enabled:
+    os.environ["GRADIO_TEMP_DIR"] = tempfile.mkdtemp(prefix="alfred-gradio-")
 
 demo = build_demo()

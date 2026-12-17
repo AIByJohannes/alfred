@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.common import get_alfred_home, get_default_cwd, get_runtime_root
+from scripts.common import get_alfred_home, get_default_cwd
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 SANDBOX_CONTAINER_HOME = "/sandbox"
@@ -126,25 +126,24 @@ def resolve_sandbox_cwd(raw_cwd: str | None, config: SandboxConfig | None = None
     return resolved
 
 
-def get_allowed_attachment_roots(config: SandboxConfig | None = None) -> list[Path]:
-    cfg = config or get_sandbox_config()
-    gradio_temp = (os.getenv("GRADIO_TEMP_DIR") or "").strip()
-    upload_root = (
-        Path(gradio_temp).expanduser() if gradio_temp else Path(tempfile.gettempdir()) / "gradio"
-    )
-    return [upload_root.resolve(strict=False), ensure_sandbox_root(cfg.root)]
+def upload_root() -> Path:
+    return Path(os.getenv("GRADIO_TEMP_DIR") or Path(tempfile.gettempdir()) / "gradio").absolute()
 
 
 def is_allowed_attachment_source(path: Path, config: SandboxConfig | None = None) -> bool:
-    """Block arbitrary host file reads when the LAN sandbox is enabled."""
-    cfg = config or get_sandbox_config()
-    if not cfg.enabled:
+    if not (config or get_sandbox_config()).enabled:
         return True
+    root = upload_root()
     try:
-        resolved = path.resolve(strict=True)
-    except OSError:
+        return (
+            path.is_relative_to(root)
+            and ".." not in path.parts
+            and path.resolve(strict=True) == path
+            and path.is_file()
+            and path.stat().st_nlink == 1
+        )
+    except (OSError, ValueError, RuntimeError):
         return False
-    return any(resolved.is_relative_to(root) for root in get_allowed_attachment_roots(cfg))
 
 
 def build_sandbox_env(source_env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -188,7 +187,7 @@ def provider_key() -> str:
         return key
     try:
         with (get_alfred_home() / "config.toml").open("rb") as stream:
-            value = tomllib.load(stream).get("openrouter_api_key")
+            value: object = tomllib.load(stream).get("openrouter_api_key")
     except (OSError, ValueError):
         return ""
     return value.strip() if isinstance(value, str) else ""
@@ -267,5 +266,5 @@ def get_gradio_path_policy(
     ]
     if not cfg.enabled:
         return None, blocked_paths
-    allowed_paths = [str(ensure_sandbox_root(cfg.root)), str(get_runtime_root())]
-    return allowed_paths, blocked_paths
+    ensure_sandbox_root(cfg.root)
+    return [], blocked_paths

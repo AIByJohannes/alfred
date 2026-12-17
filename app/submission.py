@@ -10,6 +10,7 @@ import gradio as gr
 from app.attachments import parse_prompt_payload, split_attachments
 from app.attachments import transcribe_audio_entries as _transcribe_audio_entries
 from app.conversations import _add_session_to_workspace, _build_history_choices
+from app.drafts import normalize_draft
 from app.submission_prep import (
     build_agent_prompt,
     build_stream_kwargs,
@@ -157,10 +158,12 @@ async def _handle_voice_prompt_change(
         return
     if is_run_active(current_sid):
         gr.Warning("This conversation is still running. Press Stop before recording voice.")
-        yield _submission_update(prompt=gr.update(value={"text": prompt_str, "files": other_files}))
+        yield _submission_update(
+            prompt=gr.update(value=normalize_draft({"text": prompt_str, "files": other_files}))
+        )
         return
 
-    preserved_prompt = gr.update(value={"text": prompt_str, "files": other_files})
+    preserved_prompt = gr.update(value=normalize_draft({"text": prompt_str, "files": other_files}))
     yield _state_snapshot_update(
         status="running",
         detail="Transcribing voice…",
@@ -232,7 +235,7 @@ async def _handle_send_stream(
                 current_sid=current_sid,
                 current_res=current_res,
                 workspace_id=workspace_id,
-                prompt=gr.update(value={"text": prompt_str, "files": other_files}),
+                prompt=gr.update(value=normalize_draft({"text": prompt_str, "files": other_files})),
             )
             return
         if transcript:

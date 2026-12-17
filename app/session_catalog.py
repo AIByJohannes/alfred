@@ -197,7 +197,13 @@ def export_session_trace(
     elif backend_payload is not None:
         payload["backend"] = backend_payload
     raw = json.dumps(payload, indent=2, ensure_ascii=False)
+    from scripts.sandbox import get_sandbox_config, upload_root
+
     export_dir = session_dir / "artifacts"
+    if get_sandbox_config().enabled:
+        from tempfile import mkdtemp
+
+        export_dir = Path(mkdtemp(dir=upload_root()))
     export_dir.mkdir(parents=True, exist_ok=True)
     export_path = export_dir / "full-trace.json"
     export_path.write_text(raw, encoding="utf-8")

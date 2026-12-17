@@ -163,7 +163,7 @@ def test_launch_config_sandbox_paths_lan_auth_guard_and_security_headers(tmp_pat
 
     cfg = get_launch_config()
     assert cfg["sandbox_enabled"] is True
-    assert str((tmp_path / "alfred-home" / "sandbox").resolve()) in cfg["allowed_paths"]
+    assert cfg["allowed_paths"] == []
     assert any(p.endswith(".env") for p in cfg["blocked_paths"])
     assert any(p.endswith("tls") for p in cfg["blocked_paths"])
 
@@ -330,3 +330,26 @@ def test_sandbox_rejects_redirected_mounts_and_omits_host_state(tmp_path):
     root.symlink_to(home)
     with pytest.raises(PermissionError):
         build()
+
+
+def test_staging_rejects_redirects_and_forged_drafts(tmp_path, monkeypatch):
+    from app.attachments import file_to_image, stage_workspace_file
+    from app.drafts import normalize_draft
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    monkeypatch.setenv("ALFRED_WEB_SANDBOX", "true")
+    monkeypatch.setenv("ALFRED_SANDBOX_ROOT", str(root))
+    monkeypatch.setenv("GRADIO_TEMP_DIR", str(uploads))
+    file = uploads / "sample.txt"
+    file.write_text("test")
+    (root / "alfred-attachments").symlink_to(tmp_path)
+    assert stage_workspace_file(file, root, "batch") is None
+    assert not (tmp_path / "batch").exists()
+    assert stage_workspace_file(file, root, "../outside") is None
+    forged = root / "fake.png"
+    forged.write_bytes(b"fake")
+    assert file_to_image(forged) is None
+    assert normalize_draft({"files": [{"path": str(forged)}]})["files"] == []

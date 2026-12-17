@@ -3,12 +3,11 @@
 import asyncio
 import base64
 import mimetypes
-import os
 import re
-import shutil
 from pathlib import Path
 from typing import Any
 
+from app.upload_io import copy_upload, open_upload
 from scripts.sandbox import is_allowed_attachment_source
 
 
@@ -69,32 +68,13 @@ def _attachment_mime_type(entry: Any, path: Path) -> str:
 def stage_workspace_file(entry: Any, workspace_cwd: Path, batch_id: str) -> dict[str, Any] | None:
     """Copy a non-image/non-audio attachment into the agent's workspace attachments dir."""
     source = attachment_path(entry)
-    if source is None or not source.is_file() or not is_allowed_attachment_source(source):
+    if source is None or not re.fullmatch(r"[a-zA-Z0-9_-]+", batch_id):
         return None
-    name = _attachment_display_name(entry, fallback=source.name or "attachment.txt")
+    name = _attachment_display_name(entry)
     mime_type = _attachment_mime_type(entry, source)
-    attachments_root = workspace_cwd / "alfred-attachments"
-    batch_dir = attachments_root / batch_id
     try:
-        attachments_root.mkdir(parents=True, exist_ok=True)
-        batch_dir.mkdir(parents=True, exist_ok=True)
-        if os.name == "posix":
-            os.chmod(batch_dir, 0o700)
-        resolved_batch = batch_dir.resolve()
-        dest = batch_dir / name
-        counter = 1
-        stem = dest.stem
-        suffix = dest.suffix
-        while dest.exists():
-            dest = batch_dir / f"{stem}_{counter}{suffix}"
-            counter += 1
-        if not dest.resolve(strict=False).is_relative_to(resolved_batch):
-            return None
-        shutil.copy2(source, dest)
-        if os.name == "posix":
-            os.chmod(dest, 0o600)
-        size = dest.stat().st_size
-    except OSError:
+        dest, size = copy_upload(source, workspace_cwd / "alfred-attachments" / batch_id, name)
+    except (OSError, ValueError):
         return None
     return {
         "name": name,
@@ -113,7 +93,8 @@ def file_to_image(entry: Any) -> dict[str, str] | None:
     if media_type is None:
         return None
     try:
-        data = base64.b64encode(path.read_bytes()).decode("utf-8")
+        with open_upload(path) as stream:
+            data = base64.b64encode(stream.read()).decode("utf-8")
     except (OSError, ValueError):
         return None
     if not data:
@@ -139,7 +120,8 @@ def attachment_path(entry: Any) -> Path | None:
     raw = entry.get("path") or entry.get("url") if isinstance(entry, dict) else entry
     if not raw:
         return None
-    return Path(str(raw))
+    path = Path(str(raw))
+    return path if is_allowed_attachment_source(path) else None
 
 
 def _is_audio_attachment(entry: Any) -> bool:
@@ -171,9 +153,10 @@ async def transcribe_audio_entries(entries: list[Any]) -> tuple[str, str | None]
         loop = asyncio.get_running_loop()
         for entry in entries:
             path = attachment_path(entry)
-            if path is None or not path.exists() or not is_allowed_attachment_source(path):
+            if path is None or not is_allowed_attachment_source(path):
                 return "", "Recorded audio file could not be read."
-            audio_bytes = path.read_bytes()
+            with open_upload(path) as stream:
+                audio_bytes = stream.read()
             filename = path.name or "speech.webm"
             result = await loop.run_in_executor(
                 None,
