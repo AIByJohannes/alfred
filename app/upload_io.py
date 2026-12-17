@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import BinaryIO
 
 from scripts.sandbox import (
-    ensure_sandbox_root,
     get_sandbox_config,
     is_allowed_attachment_source,
     upload_root,
+    workspace_root,
 )
 
 
@@ -57,7 +57,7 @@ def open_upload(path: Path) -> Generator[BinaryIO]:
 def copy_upload(source: Path, batch: Path, name: str) -> tuple[Path, int]:
     cfg = get_sandbox_config()
     if cfg.enabled:
-        root = ensure_sandbox_root(cfg.root)
+        root = workspace_root(cfg)
         relative = batch.absolute().relative_to(root)
         directory = _directory(root, relative, create=True)
     else:

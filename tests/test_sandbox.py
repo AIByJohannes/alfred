@@ -381,3 +381,14 @@ def test_web_workspace_rename_survives_cached_membership(tmp_path, monkeypatch):
     rename_workspace(workspace, "Renamed")
     assert read_workspaces()[workspace]["name"] == "Renamed"
     assert not (tmp_path / "model-sessions").exists()
+
+
+def test_workspace_cannot_expose_host_runtime(tmp_path, monkeypatch):
+    from scripts.sandbox import SandboxConfig, resolve_sandbox_cwd
+
+    runtime = tmp_path / "store" / "runtime"
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(runtime))
+    for root in (runtime, runtime.parent, runtime / "sessions"):
+        with pytest.raises(PermissionError, match="separate"):
+            resolve_sandbox_cwd(None, SandboxConfig(True, root))
+    assert not runtime.exists()

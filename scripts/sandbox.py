@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.common import get_alfred_home, get_default_cwd
+from scripts.common import get_alfred_home, get_default_cwd, get_repo_root
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 SANDBOX_CONTAINER_HOME = "/sandbox"
@@ -104,6 +104,20 @@ def ensure_sandbox_root(root: Path) -> Path:
     return root
 
 
+def workspace_root(config: SandboxConfig) -> Path:
+    root = config.root.absolute()
+    home = get_alfred_home().absolute()
+    runtime = Path(os.getenv("ALFRED_RUNTIME_ROOT") or home / "runtime").expanduser()
+    if not runtime.is_absolute():
+        runtime = get_repo_root() / runtime
+    protected = (runtime, home / "web-state", home / "sessions", home / "tls", get_repo_root())
+    if home.is_relative_to(root) or any(
+        root.is_relative_to(path) or path.is_relative_to(root) for path in protected
+    ):
+        raise PermissionError("Keep the sandbox separate from application and runtime files.")
+    return ensure_sandbox_root(root)
+
+
 def resolve_sandbox_cwd(raw_cwd: str | None, config: SandboxConfig | None = None) -> Path:
     """Resolve the agent working directory, confining it to the sandbox root when enabled."""
     cfg = config or get_sandbox_config()
@@ -111,7 +125,7 @@ def resolve_sandbox_cwd(raw_cwd: str | None, config: SandboxConfig | None = None
     if not cfg.enabled:
         return Path(stripped).expanduser() if stripped else get_default_cwd()
 
-    root = ensure_sandbox_root(cfg.root)
+    root = workspace_root(cfg)
     if not stripped:
         return root
 
@@ -269,5 +283,5 @@ def get_gradio_path_policy(
     ]
     if not cfg.enabled:
         return None, blocked_paths
-    ensure_sandbox_root(cfg.root)
+    workspace_root(cfg)
     return [], blocked_paths
