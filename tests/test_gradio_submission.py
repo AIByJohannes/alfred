@@ -857,7 +857,7 @@ async def test_question_before_tool_request_keeps_waiting_status_and_resumes_aft
     )
 
 
-def test_parallel_tool_events_do_not_clobber_pending_question():
+def test_parallel_tool_events_do_not_clobber_pending_question(monkeypatch):
     from app.submission_state import StreamRunState, apply_non_delta_event
 
     state = StreamRunState(messages=[], artifacts=[], session_id="s-q", backend="alfred-cli")
@@ -899,7 +899,23 @@ def test_parallel_tool_events_do_not_clobber_pending_question():
     assert other_res is not None and other_res[3] == "waiting"
     assert state.awaiting_question is True
 
-    # Only ask_user tool_result clears awaiting_question and returns to running
+    with monkeypatch.context() as patch:
+        patch.setattr("app.submission_state.pending_question", lambda sid: {"question_id": "q1"})
+        duplicate = apply_non_delta_event(
+            state,
+            {
+                "type": "tool_result",
+                "name": "ask_user",
+                "output": "Already pending",
+                "is_error": True,
+            },
+            "general",
+            register_session=noop_reg,
+            build_history=noop_hist,
+        )
+        assert duplicate is not None and duplicate[3] == "waiting"
+
+    # After the user answers, the tool result returns the UI to running.
     ask_res = apply_non_delta_event(
         state,
         {"type": "tool_result", "name": "ask_user", "output": '{"answer":"A"}', "is_error": False},

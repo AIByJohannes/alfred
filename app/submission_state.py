@@ -8,6 +8,7 @@ from typing import Any
 import gradio as gr
 
 from app.transcript import apply_transcript_event
+from scripts.common import pending_question
 
 _UNCHANGED = object()
 STREAM_FLUSH_INTERVAL = 0.045
@@ -80,7 +81,8 @@ def _apply_tool_event(state: StreamRunState, event: dict, event_type: str) -> tu
     state.messages = apply_transcript_event(state.messages, event)
     tool_name = event.get("name", "tool")
     if event_type == "tool_result" and tool_name == "ask_user":
-        state.awaiting_question = False
+        # A concurrent ask_user can fail while the first question still awaits input.
+        state.awaiting_question = pending_question(state.session_id) is not None
     if state.awaiting_question:
         return submission_update(messages=state.messages, status="waiting", detail=state.detail)
     if event_type == "tool_request":
