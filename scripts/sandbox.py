@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,21 +21,16 @@ _ALLOWED_ENV_KEYS = (
     "TERM",
     "LANG",
     "LC_ALL",
-    "OPENROUTER_API_KEY",
     "OPENROUTER_MODEL",
     "OPENROUTER_FALLBACK_MODELS",
-    "OPENROUTER_BASE_URL",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
 )
 _SYSTEM_ROOT_ENTRIES = ("/bin", "/sbin", "/lib", "/lib64")
 _ETC_RO_BIND_PATHS = (
     "/etc/resolv.conf",
     "/etc/hosts",
     "/etc/nsswitch.conf",
-    "/etc/ssl",
+    "/etc/ssl/certs",
     "/etc/ca-certificates",
-    "/etc/pki",
     "/etc/localtime",
 )
 
@@ -44,7 +40,6 @@ class SandboxConfig:
     enabled: bool
     root: Path
     unshare_net: bool = False
-    allow_unisolated: bool = False
 
 
 def get_web_host() -> str:
@@ -91,15 +86,22 @@ def get_sandbox_config() -> SandboxConfig:
         enabled=_parse_sandbox_enabled(),
         root=get_sandbox_root(),
         unshare_net=_parse_bool_flag("ALFRED_SANDBOX_UNSHARE_NET", default=False),
-        allow_unisolated=_parse_bool_flag("ALFRED_SANDBOX_ALLOW_UNISOLATED", default=False),
     )
 
 
 def ensure_sandbox_root(root: Path) -> Path:
-    root.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
-        os.chmod(root, 0o700)
-    return root.resolve()
+    root = root.absolute()
+    if root.resolve() != root or root in (
+        Path("/"),
+        Path.home(),
+        get_alfred_home().absolute(),
+        Path(tempfile.gettempdir()),
+    ):
+        raise PermissionError("Unsafe sandbox directory")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o022:
+        raise PermissionError("Sandbox directory must be owned and writable only by this user")
+    return root
 
 
 def resolve_sandbox_cwd(raw_cwd: str | None, config: SandboxConfig | None = None) -> Path:
@@ -174,28 +176,22 @@ def _append_system_mounts(args: list[str]) -> None:
 
 
 def _append_alfred_state_mounts(args: list[str], alfred_home: Path) -> None:
-    sessions_dir = alfred_home / "sessions"
-    memory_dir = alfred_home / "workspace-memory"
-    sessions_dir.mkdir(parents=True, exist_ok=True)
-    memory_dir.mkdir(parents=True, exist_ok=True)
-    args.extend(
-        [
-            "--dir",
-            SANDBOX_CONTAINER_ALFRED_HOME,
-            "--bind",
-            str(sessions_dir.resolve()),
-            f"{SANDBOX_CONTAINER_ALFRED_HOME}/sessions",
-            "--bind",
-            str(memory_dir.resolve()),
-            f"{SANDBOX_CONTAINER_ALFRED_HOME}/workspace-memory",
-            "--ro-bind-try",
-            str((alfred_home / "prompts").resolve(strict=False)),
-            f"{SANDBOX_CONTAINER_ALFRED_HOME}/prompts",
-            "--ro-bind-try",
-            str((alfred_home / "config.toml").resolve(strict=False)),
-            f"{SANDBOX_CONTAINER_ALFRED_HOME}/config.toml",
-        ]
-    )
+    state = ensure_sandbox_root(alfred_home / "web-state")
+    args.extend(["--dir", SANDBOX_CONTAINER_ALFRED_HOME])
+    for name in ("sessions", "workspace-memory"):
+        directory = ensure_sandbox_root(state / name)
+        args.extend(["--bind", str(directory), f"{SANDBOX_CONTAINER_ALFRED_HOME}/{name}"])
+
+
+def provider_key() -> str:
+    if key := os.getenv("OPENROUTER_API_KEY", "").strip():
+        return key
+    try:
+        with (get_alfred_home() / "config.toml").open("rb") as stream:
+            value = tomllib.load(stream).get("openrouter_api_key")
+    except (OSError, ValueError):
+        return ""
+    return value.strip() if isinstance(value, str) else ""
 
 
 def build_bwrap_command(
@@ -214,8 +210,6 @@ def build_bwrap_command(
 
     resolved_bwrap = bwrap_bin if bwrap_bin is not None else shutil.which("bwrap")
     if not resolved_bwrap:
-        if config.allow_unisolated:
-            return list(command), sandbox_env
         raise RuntimeError(
             "LAN sandbox is enabled, but `bwrap` (bubblewrap) was not found on PATH."
         )
@@ -236,6 +230,8 @@ def build_bwrap_command(
     ]
     if config.unshare_net:
         args.append("--unshare-net")
+    if command[1:2] == ["acp"]:
+        sandbox_env["ALFRED_ACP_KEY_STDIN"] = "1"
     for key, value in sandbox_env.items():
         args.extend(["--setenv", key, value])
 

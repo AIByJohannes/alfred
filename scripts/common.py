@@ -81,6 +81,8 @@ def get_alfred_home() -> Path:
 
 
 def get_runtime_root() -> Path:
+    from scripts.sandbox import get_sandbox_config
+
     configured = (os.getenv("ALFRED_RUNTIME_ROOT") or "").strip()
     if configured:
         root = Path(configured).expanduser()
@@ -88,6 +90,8 @@ def get_runtime_root() -> Path:
             root = get_repo_root() / root
     else:
         root = get_alfred_home() / "runtime"
+    if get_sandbox_config().enabled:
+        root /= "web"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -260,9 +264,17 @@ def cli_command(group: str, *arguments: str) -> Any:
     binary = resolve_alfred_binary()
     if binary is None:
         raise RuntimeError("Build the Alfred CLI to use shared conversation history.")
+    from scripts.sandbox import build_bwrap_command, get_sandbox_config
+
+    command = [str(binary), group, *arguments]
+    env = None
+    sandbox = get_sandbox_config()
+    if sandbox.enabled:
+        command, env = build_bwrap_command(command, cwd=sandbox.root.absolute(), config=sandbox)
     try:
         completed = subprocess.run(
-            [str(binary), group, *arguments],
+            command,
+            env=env,
             capture_output=True,
             text=True,
             timeout=10,
@@ -546,7 +558,7 @@ async def relay_acp_subprocess(
         effective_cwd = (cwd or "").strip() or str(get_default_cwd())
         process = await asyncio.create_subprocess_exec(
             *command,
-            cwd=effective_cwd,
+            cwd=None if request_payload.get("sandboxed") else effective_cwd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -563,7 +575,7 @@ async def relay_acp_subprocess(
                 stderr_lines.append(raw.decode("utf-8", errors="replace").rstrip())
                 del stderr_lines[:-100]
 
-        async def send(payload: dict[str, Any]) -> None:
+        async def send(payload: dict[str, Any] | str) -> None:
             assert process is not None and process.stdin is not None
             process.stdin.write((json.dumps(payload) + "\n").encode())
             await process.stdin.drain()
@@ -577,6 +589,10 @@ async def relay_acp_subprocess(
         }
         if request_payload.get("model"):
             start_message["model"] = request_payload["model"]
+        if env and env.get("ALFRED_ACP_KEY_STDIN"):
+            from scripts.sandbox import provider_key
+
+            await send(provider_key())
         await send(start_message)
         prompt_message = {"type": "prompt.send", "prompt": prompt}
         if request_payload.get("images"):

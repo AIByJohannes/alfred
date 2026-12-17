@@ -196,7 +196,7 @@ def test_build_bwrap_command_fails_closed_when_bwrap_missing(tmp_path):
     fake_bin = tmp_path / "alfred"
     fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     sandbox_root = tmp_path / "sandbox"
-    cfg = SandboxConfig(enabled=True, root=sandbox_root, allow_unisolated=False)
+    cfg = SandboxConfig(enabled=True, root=sandbox_root)
 
     with pytest.raises(RuntimeError, match="bwrap"):
         build_bwrap_command(
@@ -228,6 +228,7 @@ async def test_bwrap_acp_subprocess_cannot_escape_sandbox(tmp_path, monkeypatch)
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "from pathlib import Path\n"
+        "assert json.loads(sys.stdin.readline()) == 'or-test'\n"
         "for raw in sys.stdin:\n"
         "    msg = json.loads(raw)\n"
         "    if msg.get('type') == 'session.start':\n"
@@ -290,10 +291,42 @@ async def test_bwrap_acp_subprocess_cannot_escape_sandbox(tmp_path, monkeypatch)
     assert report["tls_exists"] is False
     assert report["has_web_auth_env"] is False
     assert report["has_ssh_sock_env"] is False
-    assert report["has_openrouter_env"] is True
+    assert report["has_openrouter_env"] is False
+    from scripts.common import get_sessions_root
+
+    request = get_sessions_root() / "sandbox-probe-1" / "request.json"
+    assert "or-test" not in request.read_text()
     assert report["home"] == "/sandbox"
     assert report["alfred_home"] == "/var/lib/alfred"
     assert report["pid"] <= 5
     assert report["ro_blocked"] is True
     assert report["sessions_writable"] is True
     assert (sandbox_root / "inside.txt").read_text(encoding="utf-8") == "ok"
+
+
+def test_sandbox_rejects_redirected_mounts_and_omits_host_state(tmp_path):
+    from scripts.sandbox import SandboxConfig, build_bwrap_command
+
+    home = tmp_path / "home"
+    root = tmp_path / "workspace"
+    cfg = SandboxConfig(True, root)
+
+    def build():
+        return build_bwrap_command(
+            ["/usr/bin/true", "session", "list"],
+            cwd=root,
+            config=cfg,
+            alfred_home=home,
+            bwrap_bin="bwrap",
+            source_env={"OPENROUTER_API_KEY": "marker"},
+        )
+
+    args, env = build()
+    assert "marker" not in args and "OPENROUTER_API_KEY" not in env
+    assert str(home / "config.toml") not in args
+    assert str(home / "sessions") not in args
+    assert str(home / "web-state" / "sessions") in args
+    root.rmdir()
+    root.symlink_to(home)
+    with pytest.raises(PermissionError):
+        build()

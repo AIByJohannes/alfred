@@ -101,11 +101,26 @@ impl AcpServerEvent {
     }
 }
 
+// Read exactly one private JSON string before ordinary ACP frames. Never log the input.
+async fn read_provider_key(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<String> {
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    let key: String =
+        serde_json::from_str(&line).map_err(|_| anyhow::anyhow!("Invalid provider key frame"))?;
+    anyhow::ensure!(!key.trim().is_empty(), "Missing provider key");
+    Ok(key)
+}
+
 pub async fn run_acp(cwd: Option<PathBuf>) -> Result<()> {
     if let Some(ref dir) = cwd {
         std::env::set_current_dir(dir)?;
     }
 
+    let mut reader = BufReader::new(tokio::io::stdin());
+    if std::env::var_os("ALFRED_ACP_KEY_STDIN").is_some() {
+        let key = read_provider_key(&mut reader).await?;
+        return serve(reader, key).await;
+    }
     let config = Config::load().await.unwrap_or_default();
     let api_key = match std::env::var("OPENROUTER_API_KEY")
         .ok()
@@ -123,7 +138,7 @@ pub async fn run_acp(cwd: Option<PathBuf>) -> Result<()> {
         }
     };
 
-    serve(BufReader::new(tokio::io::stdin()), api_key).await
+    serve(reader, api_key).await
 }
 
 // Read control messages concurrently with the agent. Never start a second agent
@@ -286,7 +301,7 @@ async fn run_agent_loop(
             return RunOutcome::Failed;
         }
     };
-    std::env::set_var("OPENROUTER_API_KEY", &session.api_key);
+
     let config = Config::load().await.unwrap_or_default();
 
     let system_prompt = alfred_tools::config::load_system_prompt()
@@ -294,7 +309,11 @@ async fn run_agent_loop(
         .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
 
     let model_plan = crate::models::resolve_runtime_model_plan(session.model.as_deref(), &config);
-    let (provider, resolved_model) = match crate::models::build_provider(&model_plan) {
+    // Cersei reads the key synchronously during construction. Tools must never inherit it.
+    std::env::set_var("OPENROUTER_API_KEY", &session.api_key);
+    let provider_result = crate::models::build_provider(&model_plan);
+    std::env::remove_var("OPENROUTER_API_KEY");
+    let (provider, resolved_model) = match provider_result {
         Ok(provider) => provider,
         Err(e) => {
             AcpServerEvent::Error {
@@ -445,10 +464,7 @@ async fn run_agent_loop(
 fn memory_paths() -> (PathBuf, PathBuf) {
     let alfred_dir =
         alfred_tools::config::alfred_home_dir().unwrap_or_else(|_| PathBuf::from(".alfred"));
-    (
-        alfred_dir.join("graph.db"),
-        crate::history::sessions_dir(),
-    )
+    (alfred_dir.join("graph.db"), crate::history::sessions_dir())
 }
 
 fn default_workspace() -> String {
@@ -458,6 +474,14 @@ fn default_workspace() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn private_frame_preserves_following_acp_input() {
+        let mut input = &b"\"test\"\nnext\n"[..];
+        assert_eq!(read_provider_key(&mut input).await.unwrap(), "test");
+        assert_eq!(input, b"next\n");
+        assert!(read_provider_key(&mut input).await.is_err());
+    }
 
     #[test]
     fn prompt_send_accepts_images_and_defaults_to_empty() {
