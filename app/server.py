@@ -7,8 +7,15 @@ from typing import Any
 
 import gradio as gr
 from starlette.middleware import Middleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.navigation import SETTINGS_PATH, SettingsPage
+from scripts.sandbox import (
+    LOOPBACK_HOSTS,
+    get_gradio_path_policy,
+    get_sandbox_config,
+    get_web_host,
+)
 
 # Alfred is dark-first. Gradio selects light/dark from the system preference or
 # the documented `__theme` query parameter, so set that parameter once on load.
@@ -28,7 +35,38 @@ _FORCE_DARK_HEAD = """
 </script>
 """
 
-_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_LOOPBACK_HOSTS = LOOPBACK_HOSTS
+
+_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+)
+
+
+class SandboxSecurityMiddleware:
+    """Attach defensive browser security headers to all workbench responses."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                existing = {name.lower() for name, _ in headers}
+                for name, value in _SECURITY_HEADERS:
+                    if name not in existing:
+                        headers.append((name, value))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 def _parse_web_auth(raw: str | None) -> list[tuple[str, str]] | None:
@@ -67,22 +105,7 @@ def _parse_bool_env(name: str, default: bool) -> bool:
     raise ValueError(msg)
 
 
-def get_launch_config() -> dict[str, Any]:
-    raw_host = os.getenv("ALFRED_WEB_HOST") or os.getenv("GRADIO_SERVER_NAME") or "127.0.0.1"
-    server_name = raw_host.strip() or "127.0.0.1"
-
-    raw_port = os.getenv("ALFRED_WEB_PORT") or os.getenv("GRADIO_SERVER_PORT") or "8501"
-    try:
-        server_port = int(raw_port.strip())
-    except ValueError as error:
-        msg = f"Invalid web port: {raw_port!r}"
-        raise ValueError(msg) from error
-    if not (1 <= server_port <= 65535):
-        msg = f"Web port must be between 1 and 65535, got {server_port}"
-        raise ValueError(msg)
-
-    auth = _parse_web_auth(os.getenv("ALFRED_WEB_AUTH"))
-
+def _resolve_ssl_config() -> tuple[str | None, str | None, bool]:
     raw_cert = (os.getenv("ALFRED_WEB_SSL_CERTFILE") or "").strip() or None
     raw_key = (os.getenv("ALFRED_WEB_SSL_KEYFILE") or "").strip() or None
     if bool(raw_cert) != bool(raw_key):
@@ -95,6 +118,42 @@ def get_launch_config() -> dict[str, Any]:
         msg = f"ALFRED_WEB_SSL_KEYFILE does not exist: {raw_key}"
         raise ValueError(msg)
     ssl_verify = _parse_bool_env("ALFRED_WEB_SSL_VERIFY", default=True)
+    return raw_cert, raw_key, ssl_verify
+
+
+def get_launch_config() -> dict[str, Any]:
+    server_name = get_web_host().lower()
+
+    raw_port = os.getenv("ALFRED_WEB_PORT") or os.getenv("GRADIO_SERVER_PORT") or "8501"
+    try:
+        server_port = int(raw_port.strip())
+    except ValueError as error:
+        msg = f"Invalid web port: {raw_port!r}"
+        raise ValueError(msg) from error
+    if not (1 <= server_port <= 65535):
+        msg = f"Web port must be between 1 and 65535, got {server_port}"
+        raise ValueError(msg)
+
+    auth = _parse_web_auth(os.getenv("ALFRED_WEB_AUTH"))
+    require_lan_auth = _parse_bool_env("ALFRED_WEB_REQUIRE_AUTH_ON_LAN", default=False)
+    if require_lan_auth and server_name not in _LOOPBACK_HOSTS and auth is None:
+        msg = (
+            "ALFRED_WEB_REQUIRE_AUTH_ON_LAN is enabled: set ALFRED_WEB_AUTH "
+            "when binding to a non-loopback host."
+        )
+        raise ValueError(msg)
+
+    raw_cert, raw_key, ssl_verify = _resolve_ssl_config()
+    sandbox = get_sandbox_config()
+    if server_name not in _LOOPBACK_HOSTS:
+        if not sandbox.enabled:
+            raise ValueError("LAN access requires ALFRED_WEB_SANDBOX=auto or true")
+        if auth is None and not os.getenv("ALFRED_WEB_REQUIRE_AUTH_ON_LAN", "").strip():
+            print(
+                "No LAN authentication policy selected. Binding to loopback only.", file=sys.stderr
+            )
+            server_name = "127.0.0.1"
+    allowed_paths, blocked_paths = get_gradio_path_policy(sandbox)
 
     return {
         "server_name": server_name,
@@ -106,6 +165,10 @@ def get_launch_config() -> dict[str, Any]:
         "ssl_certfile": raw_cert,
         "ssl_keyfile": raw_key,
         "ssl_verify": ssl_verify,
+        "sandbox_enabled": sandbox.enabled,
+        "sandbox_root": str(sandbox.root),
+        "allowed_paths": allowed_paths,
+        "blocked_paths": blocked_paths,
     }
 
 
@@ -164,7 +227,8 @@ def load_styles() -> str:
 def _build_head() -> str:
     navigation = Path(__file__).with_name("navigation.js").read_text(encoding="utf-8")
     navigation = navigation.replace("__ALFRED_SETTINGS_PATH__", SETTINGS_PATH)
-    return f"<script>{navigation}</script>\n{_FORCE_DARK_HEAD}"
+    microphone = Path(__file__).with_name("microphone.js").read_text(encoding="utf-8")
+    return f"<script>{navigation}</script>\n<script>{microphone}</script>\n{_FORCE_DARK_HEAD}"
 
 
 def serve(demo: gr.Blocks) -> None:
@@ -175,6 +239,7 @@ def serve(demo: gr.Blocks) -> None:
             file=sys.stderr,
         )
     demo.launch(
+        share=False,
         server_name=launch_config["server_name"],
         server_port=launch_config["server_port"],
         auth=launch_config["auth"],
@@ -184,9 +249,16 @@ def serve(demo: gr.Blocks) -> None:
         ssl_certfile=launch_config["ssl_certfile"],
         ssl_keyfile=launch_config["ssl_keyfile"],
         ssl_verify=launch_config["ssl_verify"],
+        allowed_paths=launch_config["allowed_paths"],
+        blocked_paths=launch_config["blocked_paths"],
         theme=_build_theme(),
         css=load_styles(),
         head=_build_head(),
-        app_kwargs={"middleware": [Middleware(SettingsPage)]},
+        app_kwargs={
+            "middleware": [
+                Middleware(SandboxSecurityMiddleware),
+                Middleware(SettingsPage),
+            ]
+        },
         footer_links=[],
     )

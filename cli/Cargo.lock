@@ -44,6 +44,7 @@ dependencies = [
  "cersei-memory",
  "crossterm",
  "grafeo",
+ "libc",
  "ratatui",
  "ratatui-core",
  "serde",

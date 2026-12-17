@@ -8,6 +8,7 @@ from uuid import uuid4
 import gradio as gr
 
 from scripts.common import get_runtime_root, session_command, workspace_command
+from scripts.sandbox import get_sandbox_config
 
 DEFAULT_WORKSPACE_ID = "general"
 
@@ -47,7 +48,8 @@ def read_workspaces(
 ) -> dict[str, dict[str, Any]]:
     legacy = _read_legacy_workspaces()
     try:
-        if _workspace_path().exists():
+        # Web state starts with its own catalog. The UI cache is outside bubblewrap.
+        if not get_sandbox_config().enabled and _workspace_path().exists():
             workspace_command("import", str(_workspace_path()))
         catalog = cast(dict[str, dict[str, Any]], workspace_command("list"))
         for wid, data in legacy.items():
@@ -88,7 +90,7 @@ def create_workspace(name: str) -> dict[str, Any]:
     try:
         workspace_command("create", workspace_id, cleaned[:80])
     except (RuntimeError, OSError, ValueError) as error:
-        if not any(
+        if get_sandbox_config().enabled or not any(
             text in str(error)
             for text in ("Build the Alfred CLI", "does not support shared history")
         ):

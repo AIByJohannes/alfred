@@ -26,12 +26,19 @@ def refresh_history(sid: str | None, workspace_id: str) -> dict[str, Any]:
 def show_question(sid: str | None, run_status: str) -> tuple[Any, ...]:
     question = pending_question(sid) if run_status == "waiting" else None
     if not question:
-        return gr.update(visible=False), "", gr.update(choices=[], value=None), "", None
+        return (
+            gr.update(visible=False),
+            "",
+            gr.update(choices=[], value=None, visible=False),
+            gr.update(value="", label="Or write your own answer"),
+            None,
+        )
+    choices = question.get("choices", [])
     return (
         gr.update(visible=True),
         question["question"],
-        gr.update(choices=question.get("choices", []), value=None),
-        "",
+        gr.update(choices=choices, value=None, visible=bool(choices)),
+        gr.update(value="", label="Or write your own answer" if choices else "Your answer"),
         question["question_id"],
     )
 

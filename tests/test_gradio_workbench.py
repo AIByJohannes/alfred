@@ -279,6 +279,7 @@ def test_launch_config_falls_back_to_gradio_env_vars(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("GRADIO_SERVER_NAME", "0.0.0.0")
     monkeypatch.setenv("GRADIO_SERVER_PORT", "8510")
+    monkeypatch.setenv("ALFRED_WEB_REQUIRE_AUTH_ON_LAN", "false")
 
     from app.app import get_launch_config
 
@@ -472,7 +473,7 @@ def test_settings_controls_share_uniform_button_and_field_classes():
         for cid, comp in components_by_id.items()
         if cid in settings_ids and comp["type"] in {"textbox", "dropdown"}
     ]
-    assert len(settings_fields) == 6
+    assert len(settings_fields) == 7
     for comp in settings_fields:
         classes = set(comp.get("props", {}).get("elem_classes") or [])
         assert "settings-field" in classes
@@ -570,3 +571,80 @@ def test_launch_config_supports_tls_and_validates_pairs(tmp_path, monkeypatch):
     monkeypatch.setenv("ALFRED_WEB_SSL_VERIFY", "maybe")
     with pytest.raises(ValueError, match="boolean"):
         get_launch_config()
+
+
+def test_microphone_selection_lives_in_settings_and_head_injects_device_bridge():
+    from app.app import demo
+    from app.server import _build_head
+
+    head = _build_head()
+    assert "alfred.microphoneDeviceId" in head
+    assert "alfredEnumerateDevices" in head
+    assert "alfredGetUserMedia" in head
+    assert "window.alfredMicrophone" in head
+
+    mic_comp = next(
+        (
+            comp
+            for comp in demo.config["components"]
+            if comp.get("props", {}).get("elem_id") == "microphone-settings"
+        ),
+        None,
+    )
+    assert mic_comp is not None
+    html_val = mic_comp["props"]["value"]
+    assert 'id="alfred-mic-select"' in html_val
+    assert 'id="alfred-mic-refresh"' in html_val
+    assert "System default microphone" in html_val
+
+    css = load_styles()
+    for selector in (".alfred-mic-select", ".alfred-mic-refresh-btn", ".alfred-mic-status"):
+        assert selector in css
+
+
+def test_settings_cards_match_android_structure_palette_and_model_catalog(tmp_path, monkeypatch):
+    from app.app import demo
+    from app.settings_cards import render_api_credentials_html
+
+    by_elem_id = {comp.get("props", {}).get("elem_id"): comp for comp in demo.config["components"]}
+    for card_id in (
+        "settings-card-credentials",
+        "settings-card-models",
+        "settings-card-audio",
+        "settings-card-runtime",
+        "settings-card-workspaces",
+        "settings-card-conversation",
+        "settings-card-trace",
+    ):
+        assert card_id in by_elem_id, f"Missing Settings card: {card_id}"
+
+    model_comp = by_elem_id["language-model-selector"]
+    choice_values = [choice[1] for choice in model_comp["props"]["choices"]]
+    assert choice_values[:3] == [
+        "z-ai/glm-5.3-flash",
+        "openai/gpt-6-luna",
+        "deepseek/deepseek-v4.1-flash",
+    ]
+    assert model_comp["props"]["allow_custom_value"] is True
+
+    monkeypatch.setenv("ALFRED_HOME", str(tmp_path))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    missing_html = render_api_credentials_html()
+    assert "No API key configured" in missing_html
+    assert "settings-chip--error" in missing_html
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-secret-never-render")
+    configured_html = render_api_credentials_html()
+    assert "API key configured" in configured_html
+    assert "settings-chip--ok" in configured_html
+    assert "sk-or-secret-never-render" not in configured_html
+
+    css = load_styles()
+    for token in (
+        "#2f3138",
+        ".settings-card-header",
+        ".settings-card-icon",
+        ".settings-chip--ok",
+        ".settings-btn-primary",
+    ):
+        assert token in css

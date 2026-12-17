@@ -143,14 +143,22 @@ def wire_clarification_events(view: WorkbenchView) -> None:
         show_progress="hidden",
         api_visibility="private",
     )
+    answer_inputs = [
+        view.session_id,
+        view.clarification_id,
+        view.clarification_choice,
+        view.clarification_custom,
+    ]
     view.clarification_submit.click(
         answer_question_action,
-        inputs=[
-            view.session_id,
-            view.clarification_id,
-            view.clarification_choice,
-            view.clarification_custom,
-        ],
+        inputs=answer_inputs,
+        outputs=[view.clarification_panel],
+        queue=False,
+        api_visibility="private",
+    )
+    view.clarification_custom.submit(
+        answer_question_action,
+        inputs=answer_inputs,
         outputs=[view.clarification_panel],
         queue=False,
         api_visibility="private",

@@ -3,15 +3,17 @@
 import asyncio
 import time
 from collections.abc import AsyncIterator
-from typing import Any, cast
+from typing import Any
 
 import gradio as gr
 
 from app.attachments import parse_prompt_payload, split_attachments
 from app.attachments import transcribe_audio_entries as _transcribe_audio_entries
 from app.conversations import _add_session_to_workspace, _build_history_choices
+from app.drafts import normalize_draft
 from app.submission_prep import (
     build_agent_prompt,
+    build_stream_kwargs,
     build_user_content,
     combine_transcript,
     prepare_attachments,
@@ -31,7 +33,6 @@ from app.submission_state import (
     submission_update as _submission_update,
 )
 from app.transcript import mark_last_assistant
-from models import FsAgentBackend
 from scripts.common import ensure_session, is_run_active
 from scripts.fs_agent import stream_filesystem_agent
 
@@ -146,6 +147,7 @@ async def _handle_voice_prompt_change(
     current_sid: str | None,
     current_res: str | None,
     workspace_id: str,
+    model_val: str | None = None,
 ):
     prompt_str, attached_files = parse_prompt_payload(prompt_text)
     audio_files, other_files = split_attachments(attached_files)
@@ -156,10 +158,12 @@ async def _handle_voice_prompt_change(
         return
     if is_run_active(current_sid):
         gr.Warning("This conversation is still running. Press Stop before recording voice.")
-        yield _submission_update(prompt=gr.update(value={"text": prompt_str, "files": other_files}))
+        yield _submission_update(
+            prompt=gr.update(value=normalize_draft({"text": prompt_str, "files": other_files}))
+        )
         return
 
-    preserved_prompt = gr.update(value={"text": prompt_str, "files": other_files})
+    preserved_prompt = gr.update(value=normalize_draft({"text": prompt_str, "files": other_files}))
     yield _state_snapshot_update(
         status="running",
         detail="Transcribing voice…",
@@ -196,6 +200,7 @@ async def _handle_voice_prompt_change(
         current_sid,
         current_res,
         workspace_id,
+        model_val,
     ):
         yield item
 
@@ -210,6 +215,7 @@ async def _handle_send_stream(
     current_sid: str | None,
     current_res: str | None,
     workspace_id: str,
+    model_val: str | None = None,
 ):
     if is_run_active(current_sid):
         gr.Warning("This conversation is still running. Answer its question or press Stop.")
@@ -229,14 +235,29 @@ async def _handle_send_stream(
                 current_sid=current_sid,
                 current_res=current_res,
                 workspace_id=workspace_id,
-                prompt=gr.update(value={"text": prompt_str, "files": other_files}),
+                prompt=gr.update(value=normalize_draft({"text": prompt_str, "files": other_files})),
             )
             return
         if transcript:
             prompt_str = combine_transcript(prompt_str, transcript)
         attached_files = other_files
 
-    prepared = prepare_attachments(attached_files, img_b64, resolve_effective_cwd(cwd_val))
+    try:
+        effective_cwd = resolve_effective_cwd(cwd_val)
+    except PermissionError as error:
+        yield _state_snapshot_update(
+            status="error",
+            detail=str(error),
+            current_msgs=current_msgs,
+            current_artifacts=current_artifacts,
+            current_sid=current_sid,
+            current_res=current_res,
+            workspace_id=workspace_id,
+            prompt=gr.update(),
+        )
+        return
+
+    prepared = prepare_attachments(attached_files, img_b64, effective_cwd)
     if prepared.unreadable_count:
         yield _state_snapshot_update(
             status="error",
@@ -279,11 +300,14 @@ async def _handle_send_stream(
 
     gen = stream_filesystem_agent(
         agent_prompt,
-        cwd=cwd_val or None,
-        session_id=new_sid,
-        backend=cast(FsAgentBackend, backend_val),
-        images=prepared.images or None,
-        workspace_id=workspace_id,
+        **build_stream_kwargs(
+            cwd_val=cwd_val,
+            session_id=new_sid,
+            backend_val=backend_val,
+            images=prepared.images,
+            workspace_id=workspace_id,
+            model_val=model_val,
+        ),
     )
     state = StreamRunState(
         messages=new_msgs,
