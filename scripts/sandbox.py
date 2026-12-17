@@ -115,13 +115,16 @@ def resolve_sandbox_cwd(raw_cwd: str | None, config: SandboxConfig | None = None
     if not stripped:
         return root
 
-    candidate = Path(stripped).expanduser()
+    candidate = Path(stripped)
     if not candidate.is_absolute():
         candidate = root / candidate
-    resolved = candidate.resolve(strict=False)
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise PermissionError("Choose an existing directory inside the sandbox.") from error
     if not resolved.is_relative_to(root):
         raise PermissionError(f"Working directory must stay inside the Alfred sandbox ({root}).")
-    if resolved.exists() and not resolved.is_dir():
+    if not resolved.is_dir():
         raise PermissionError("Working directory must be a directory inside the Alfred sandbox.")
     return resolved
 

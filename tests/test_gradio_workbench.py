@@ -279,6 +279,7 @@ def test_launch_config_falls_back_to_gradio_env_vars(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("GRADIO_SERVER_NAME", "0.0.0.0")
     monkeypatch.setenv("GRADIO_SERVER_PORT", "8510")
+    monkeypatch.setenv("ALFRED_WEB_REQUIRE_AUTH_ON_LAN", "false")
 
     from app.app import get_launch_config
 

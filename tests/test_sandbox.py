@@ -163,6 +163,9 @@ def test_launch_config_sandbox_paths_lan_auth_guard_and_security_headers(tmp_pat
 
     cfg = get_launch_config()
     assert cfg["sandbox_enabled"] is True
+    assert cfg["server_name"] == "127.0.0.1"
+    monkeypatch.setenv("ALFRED_WEB_REQUIRE_AUTH_ON_LAN", "false")
+    assert get_launch_config()["server_name"] == "0.0.0.0"
     assert cfg["allowed_paths"] == []
     assert any(p.endswith(".env") for p in cfg["blocked_paths"])
     assert any(p.endswith("tls") for p in cfg["blocked_paths"])
@@ -353,3 +356,12 @@ def test_staging_rejects_redirects_and_forged_drafts(tmp_path, monkeypatch):
     forged.write_bytes(b"fake")
     assert file_to_image(forged) is None
     assert normalize_draft({"files": [{"path": str(forged)}]})["files"] == []
+
+
+def test_lan_cannot_disable_isolation(monkeypatch):
+    from app.server import get_launch_config
+
+    monkeypatch.setenv("ALFRED_WEB_HOST", "0.0.0.0")
+    monkeypatch.setenv("ALFRED_WEB_SANDBOX", "off")
+    with pytest.raises(ValueError, match="SANDBOX"):
+        get_launch_config()

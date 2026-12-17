@@ -14,6 +14,7 @@ from scripts.sandbox import (
     LOOPBACK_HOSTS,
     get_gradio_path_policy,
     get_sandbox_config,
+    get_web_host,
 )
 
 # Alfred is dark-first. Gradio selects light/dark from the system preference or
@@ -121,8 +122,7 @@ def _resolve_ssl_config() -> tuple[str | None, str | None, bool]:
 
 
 def get_launch_config() -> dict[str, Any]:
-    raw_host = os.getenv("ALFRED_WEB_HOST") or os.getenv("GRADIO_SERVER_NAME") or "127.0.0.1"
-    server_name = raw_host.strip() or "127.0.0.1"
+    server_name = get_web_host().lower()
 
     raw_port = os.getenv("ALFRED_WEB_PORT") or os.getenv("GRADIO_SERVER_PORT") or "8501"
     try:
@@ -145,6 +145,14 @@ def get_launch_config() -> dict[str, Any]:
 
     raw_cert, raw_key, ssl_verify = _resolve_ssl_config()
     sandbox = get_sandbox_config()
+    if server_name not in _LOOPBACK_HOSTS:
+        if not sandbox.enabled:
+            raise ValueError("LAN access requires ALFRED_WEB_SANDBOX=auto or true")
+        if auth is None and not os.getenv("ALFRED_WEB_REQUIRE_AUTH_ON_LAN", "").strip():
+            print(
+                "No LAN authentication policy selected. Binding to loopback only.", file=sys.stderr
+            )
+            server_name = "127.0.0.1"
     allowed_paths, blocked_paths = get_gradio_path_policy(sandbox)
 
     return {
@@ -231,6 +239,7 @@ def serve(demo: gr.Blocks) -> None:
             file=sys.stderr,
         )
     demo.launch(
+        share=False,
         server_name=launch_config["server_name"],
         server_port=launch_config["server_port"],
         auth=launch_config["auth"],
