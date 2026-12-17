@@ -101,6 +101,16 @@ impl AcpServerEvent {
     }
 }
 
+// Limit same-UID tool access to the ACP process via ptrace and procfs.
+#[cfg(target_os = "linux")]
+fn protect_provider_process() -> io::Result<()> {
+    // SAFETY: PR_SET_DUMPABLE takes an integer and no pointers.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0usize, 0usize, 0usize, 0usize) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 // Read exactly one private JSON string before ordinary ACP frames. Never log the input.
 async fn read_provider_key(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<String> {
     let mut line = String::new();
@@ -118,6 +128,8 @@ pub async fn run_acp(cwd: Option<PathBuf>) -> Result<()> {
 
     let mut reader = BufReader::new(tokio::io::stdin());
     if std::env::var_os("ALFRED_ACP_KEY_STDIN").is_some() {
+        #[cfg(target_os = "linux")]
+        protect_provider_process()?;
         let key = read_provider_key(&mut reader).await?;
         return serve(reader, key).await;
     }
@@ -474,6 +486,14 @@ fn default_workspace() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sandbox_disables_provider_process_dumps() {
+        protect_provider_process().unwrap();
+        // SAFETY: PR_GET_DUMPABLE has no output pointer.
+        assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE) }, 0);
+    }
 
     #[tokio::test]
     async fn private_frame_preserves_following_acp_input() {
