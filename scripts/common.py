@@ -103,6 +103,10 @@ def get_sessions_root() -> Path:
 
 
 def get_backend_sessions_root() -> Path:
+    from scripts.sandbox import get_sandbox_config
+
+    if get_sandbox_config().enabled:
+        return get_alfred_home() / "web-state" / "sessions"
     if configured := (os.getenv("ALFRED_SESSIONS_ROOT") or "").strip():
         return Path(configured).expanduser()
     return get_alfred_home() / "sessions"

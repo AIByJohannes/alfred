@@ -365,3 +365,19 @@ def test_lan_cannot_disable_isolation(monkeypatch):
     monkeypatch.setenv("ALFRED_WEB_SANDBOX", "off")
     with pytest.raises(ValueError, match="SANDBOX"):
         get_launch_config()
+
+
+@pytest.mark.skipif(
+    not shutil.which("bwrap") or not Path("cli/target/debug/alfred").is_file(),
+    reason="Requires bubblewrap and native debug CLI",
+)
+def test_web_workspace_rename_survives_cached_membership(tmp_path, monkeypatch):
+    from app.workspaces import create_workspace, read_workspaces, rename_workspace
+
+    monkeypatch.setenv("ALFRED_WEB_SANDBOX", "true")
+    monkeypatch.setenv("ALFRED_CLI_BIN", str(Path("cli/target/debug/alfred").absolute()))
+    monkeypatch.setenv("ALFRED_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    workspace = create_workspace("Original")["value"]
+    rename_workspace(workspace, "Renamed")
+    assert read_workspaces()[workspace]["name"] == "Renamed"
+    assert not (tmp_path / "model-sessions").exists()
