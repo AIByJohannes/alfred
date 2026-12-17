@@ -72,9 +72,8 @@
         next.audio = { ...baseAudio, deviceId: { ideal: preferredId } };
       } else if (typeof constraints.audio === "object") {
         const baseAudio = { ...constraints.audio };
-        if (!baseAudio.deviceId || baseAudio.deviceId === "default") {
-          delete baseAudio.deviceId;
-        }
+        // Gradio may retain an earlier device constraint after Settings resets it.
+        delete baseAudio.deviceId;
         next.audio = Object.keys(baseAudio).length > 0 ? baseAudio : true;
       }
       return origGetUserMedia(next);
@@ -141,7 +140,9 @@
     select.disabled = false;
     select.value = storedId;
 
-    if (storedId) {
+    if (storedId && !seen.has(storedId)) {
+      updateStatus("Saved microphone unavailable. Chat will use the browser default.");
+    } else if (storedId) {
       const active = options.find((o) => o.value === storedId);
       updateStatus(`Active in chat: ${active ? active.label : "Custom microphone"}.`);
     } else if (options.length === 1 || unnamedCount > 0) {
